@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 
 
 # Restaurant Ordering Platform — Monorepo
@@ -117,3 +118,6 @@ If you want, I can:
 ## Implemented MenuList View 
 Get http://localhost:2300/menu?restaurantId=66a111111111111111111111&branchId=66b111111111111111111111  
 It take query restaurantId and branchId and then serch   
+=======
+# Restaurant-Ordering-Platform-Backend
+>>>>>>> da058f4c9982fceb7144d7adf0ed8b377e0bdfdc

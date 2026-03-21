@@ -1,0 +1,38 @@
+{
+  "name": "restaurant-ordering-platform-backend",
+  "version": "1.0.0",
+  "description": "restaurant food order",
+  "main": "server.ts",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "tsx --watch --env-file=.env server.ts",
+    "typecheck": "tsc --noEmit",
+    "start": "node server.js",
+    "lint": "eslint . --ext .ts",
+    "clean": "rm -rf dist"
+  },
+  "author": "Aniket Singh",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "helmet": "^7.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "zod": "^4.3.4"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^25.0.5",
+    "@typescript-eslint/eslint-plugin": "^6.15.0",
+    "@typescript-eslint/parser": "^6.15.0",
+    "eslint": "^8.57.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.2.2"
+  }
+}

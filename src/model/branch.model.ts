@@ -1,0 +1,80 @@
+import { model, Schema } from "mongoose";
+import { BranchStatus, IBranch, IBranchOwner, IStaffId } from "../types/branchTypes";
+
+
+const StaffIdSchema = new Schema<IStaffId>(
+  {
+    staffId: { type: Schema.Types.ObjectId, required: true, ref: "Staff" },
+    role: { type: String },
+    name: { type: String },
+    email: { type: String, lowercase: true, trim: true },
+  },
+  { _id: false } // prevent creating extra _id for subdocuments
+);
+
+const BranchOwnerSchema = new Schema<IBranchOwner>(
+  {
+    ownerId: { type: Schema.Types.ObjectId, required: true, ref: "User" },
+    name: { type: String, trim: true },
+    email: { type: String, lowercase: true, trim: true },
+    phone: { type: String },
+  },
+  { _id: false }
+);
+
+const BranchSchema = new Schema<IBranch>(
+  {
+    restaurantId: {
+      type: Schema.Types.ObjectId,
+      required: true,
+      ref: "Restaurant",
+    },
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+      index: true,
+    },
+    address: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    city: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    branchOwner: BranchOwnerSchema,
+    branchStaffId: [StaffIdSchema],
+    
+    // geoLocation: {
+    //   type: { type: String, enum: ["Point"], required: true },
+    //   coordinates: { type: [Number], required: true }, // [lng, lat]
+    // },
+    status: {
+      type: String,
+      enum: Object.values(BranchStatus),
+      default: BranchStatus.OPEN,
+    },
+    openingHours: {
+      open: { type: String, required: true }, // "HH:mm"
+      close: { type: String, required: true }, // "HH:mm"
+    },
+  },
+  {
+    timestamps: true,
+    versionKey: false,
+  }
+);
+
+/**
+ * GEO INDEX (MANDATORY FOR LOCATION SEARCH)
+ */
+// BranchSchema.index({ geoLocation: "2dsphere" });
+
+/**
+ * Model Export
+ * Collection name: branches
+ */
+export const BranchModel = model<IBranch>("Branch", BranchSchema);

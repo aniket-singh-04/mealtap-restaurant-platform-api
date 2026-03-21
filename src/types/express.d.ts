@@ -1,0 +1,29 @@
+import type { Types } from "mongoose";
+import type { UserRole } from "./userType";
+
+declare global {
+  namespace Express {
+    interface AuthUser {
+      _id: Types.ObjectId;
+      role: UserRole;
+      restroId?: Types.ObjectId;
+      branchIds?: Types.ObjectId[] | null;
+      name?: string;
+      email?: string;
+      phone?: string;
+    }
+    interface Request {
+      user?: AuthUser;
+    }
+  }
+}
+
+
+
+
+// declare global → tells TypeScript you’re adding to global types
+// namespace Express → extends the Express module
+// interface Request → adds your custom property user
+// user?: Document & { [key: string]: any } → type of your user
+// Document = Mongoose document (has _id, save(), etc.)
+// { [key: string]: any } = any additional fields (you can refine this with your exact UserType)

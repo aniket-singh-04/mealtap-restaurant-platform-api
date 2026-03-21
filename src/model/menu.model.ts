@@ -1,0 +1,202 @@
+import { Schema, model } from "mongoose";
+
+/**
+ * AddOn Subdocument
+ */
+const AddOnSchema = new Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    price: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    isAvailable: {
+      type: Boolean,
+      default: true,
+    },
+  },
+  {
+    _id: false,
+    versionKey: false,
+  }
+);
+
+/**
+ * Rating Subdocument
+ */
+const RatingSchema = new Schema(
+  {
+    average: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 5,
+    },
+    count: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+  },
+  {
+    _id: false,
+    versionKey: false,
+  }
+);
+
+/**
+ * Image Subdocument (NEW)
+ */
+const ImageSchema = new Schema(
+  {
+    url: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    altText: {
+      type: String,
+      trim: true,
+    },
+    isPrimary: {
+      type: Boolean,
+      default: false,
+    },
+    // displayOrder: {
+    //   type: Number,
+    //   default: 0,
+    // },
+  },
+  {
+    _id: false,
+    versionKey: false,
+  }
+);
+
+/**
+ * Main Menu Schema
+ */
+const MenuSchema = new Schema(
+  {
+    restaurantId: {
+      type: Schema.Types.ObjectId,
+      required: true,
+      ref: "Restaurant",
+      index: true,
+    },
+
+    branchId: {
+      type: Schema.Types.ObjectId,
+      required: true,
+      ref: "Branch",
+      index: true,
+    },
+
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    description: {
+      type: String,
+      trim: true,
+    },
+
+    price: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    addOns: {
+      type: [AddOnSchema],
+      default: [],
+    },
+
+    category: {
+      type: String,
+      required: true,
+      index: true,
+    },
+
+    /**
+     * Multiple Images Field (REPLACED imageUrl)
+     */
+    images: {
+      type: [ImageSchema],
+      default: [],
+    },
+
+    isVeg: {
+      type: Boolean,
+      default: true,
+    },
+
+    isSpicy: {
+      type: Boolean,
+      default: false,
+    },
+
+    has3DModel: {
+      type: Boolean,
+      default: false,
+    },
+
+    isAvailable: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
+
+    isDeleted: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+
+    preparationTimeMinutes: {
+      type: Number,
+      required: true,
+      min: 1,
+    },
+
+    rating: {
+      type: RatingSchema,
+      default: () => ({
+        average: 0,
+        count: 0,
+      }),
+    },
+
+    menuVersion: {
+      type: Number,
+      default: 1,
+    },
+  },
+  {
+    timestamps: true,
+    versionKey: false,
+  }
+);
+
+/**
+ * Compound Index for FAST menu reads
+ */
+MenuSchema.index({
+  restaurantId: 1,
+  branchId: 1,
+  category: 1,
+  isAvailable: 1,
+  isDeleted: 1,
+});
+
+/**
+ * Export Model
+ */
+export const MenuModel = model("Menu", MenuSchema);

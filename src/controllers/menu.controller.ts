@@ -1,0 +1,76 @@
+import { Request, Response } from "express";
+import { asyncHandler } from "../utils/asyncHandler";
+import {
+  viewMenuService,
+  createMenuService,
+  updateMenuService,
+  getMenuByIdService,
+} from "../services/menu.service";
+import { MenuType } from "../types/menuType";
+
+/* =====================
+   VIEW MENU
+===================== */
+export const menuView = asyncHandler(
+  async (
+    req: Request<{}, {}, {}, { restaurantId?: string; branchId?: string }>,
+    res: Response
+  ) => {
+    const { restaurantId, branchId } = req.query;
+    const resolvedRestaurantId = restaurantId ?? req.user?.restroId?.toString?.();
+    const menuList = await viewMenuService({
+      ...(resolvedRestaurantId ? { restaurantId: resolvedRestaurantId } : {}),
+      ...(branchId ? { branchId } : {}),
+      accessibleBranchIds: req.user?.branchIds ?? [],
+    });
+
+    res.status(200).json({
+      success: true,
+      count: menuList.length,
+      data: menuList,
+    });
+  }
+);
+
+/* =====================
+   CREATE MENU
+===================== */
+export const menuCreate = asyncHandler(
+  async (req: Request<{}, {}, MenuType>, res: Response) => {
+    const menu = await createMenuService(req.body);
+
+    res.status(201).json({
+      success: true,
+      message: "Menu item created successfully",
+      data: menu,
+    });
+  }
+);
+
+/* =====================
+   GET MENU BY ID
+===================== */
+export const getMenuById = asyncHandler(
+  async (req: Request<{ menuId: string }>, res: Response) => {
+    const menu = await getMenuByIdService(req.params.menuId);
+
+    res.status(200).json({
+      success: true,
+      data: menu,
+    });
+  }
+);
+
+/* =====================
+  UPDATE MENU
+===================== */
+export const updateMenu = asyncHandler(
+  async (req: Request<{ menuId: string }, {}, MenuType>, res: Response) => {
+    const menu = await updateMenuService(req.params.menuId, req.body);
+
+    res.status(200).json({
+      success: true,
+      data: menu,
+    });
+  }
+);

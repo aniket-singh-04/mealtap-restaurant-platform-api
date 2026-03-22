@@ -60,6 +60,7 @@ export const createBranch = asyncHandler(
 export const getBranchesByRestaurant = asyncHandler(
   async (req: Request<{ restaurantId: string }>, res: Response) => {
     const branches = await getBranchesByRestaurantService(
+      req,
       req.params.restaurantId
     );
 
@@ -76,7 +77,7 @@ export const getBranchesByRestaurant = asyncHandler(
 ===================== */
 export const getBranchById = asyncHandler(
   async (req: Request<{ branchId: string }>, res: Response) => {
-    const branch = await getBranchByIdService(req.params.branchId);
+    const branch = await getBranchByIdService(req, req.params.branchId);
 
     res.status(200).json({
       success: true,

@@ -34,7 +34,8 @@ export const createRestaurant = asyncHandler(
 
     res.status(201).json({
       success: true,
-      // data: mapRestaurantResponse(restaurant),
+      message: "Restaurant created successfully",
+      data: mapRestaurantResponse(restaurant),
     });
   }
 );
@@ -45,6 +46,7 @@ export const createRestaurant = asyncHandler(
 export const getRestaurantById = asyncHandler(
   async (req: Request<{ restaurantId: string }>, res: Response) => {
     const restaurant = await getRestaurantByIdService(
+      req,
       req.params.restaurantId
     );
 
@@ -79,6 +81,7 @@ export const updateRestaurant = asyncHandler(
     res: Response
   ) => {
     const restaurant = await updateRestaurantService(
+      req,
       req.params.restaurantId,
       req.body
     );
@@ -99,6 +102,7 @@ export const toggleRestaurantStatus = asyncHandler(
     res: Response
   ) => {
     const restaurant = await toggleRestaurantStatusService(
+      req,
       req.params.restaurantId,
       req.body.isActive
     );

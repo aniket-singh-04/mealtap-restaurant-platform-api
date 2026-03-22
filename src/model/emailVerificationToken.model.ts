@@ -21,6 +21,28 @@ const EmailVerificationTokenSchema = new Schema(
       type: Date,
       default: null,
     },
+    purpose: {
+      type: String,
+      enum: ["EMAIL_VERIFICATION", "ACCOUNT_UPDATE"],
+      default: "EMAIL_VERIFICATION",
+      index: true,
+    },
+    pendingName: {
+      type: String,
+      trim: true,
+    },
+    pendingEmail: {
+      type: String,
+      trim: true,
+      lowercase: true,
+    },
+    pendingPhone: {
+      type: String,
+      trim: true,
+    },
+    pendingPasswordHash: {
+      type: String,
+    },
   },
   {
     timestamps: true,

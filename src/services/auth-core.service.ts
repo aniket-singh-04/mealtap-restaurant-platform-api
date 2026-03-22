@@ -62,7 +62,7 @@ const signRefreshToken = (payload: RefreshTokenPayload) =>
     issuer: REFRESH_ISSUER,
   });
 
-const serializeUser = (user: {
+export const serializeUser = (user: {
   _id: Types.ObjectId;
   name: string;
   email: string;
@@ -90,6 +90,75 @@ const serializeUser = (user: {
   emailVerifiedAt: user.emailVerifiedAt ?? null,
   status: user.status ?? UserStatus.ACTIVE,
 });
+
+const assertUniqueUserEmail = async (email: string, excludeUserId?: string) => {
+  const existingUser = await UserModel.findOne({
+    email,
+    ...(excludeUserId ? { _id: { $ne: new Types.ObjectId(excludeUserId) } } : {}),
+  }).lean();
+
+  if (existingUser) {
+    throw new AppError("Email already exists.", 400);
+  }
+};
+
+const assertUniqueUserPhone = async (phone: string, excludeUserId?: string) => {
+  if (!phone.trim()) {
+    return;
+  }
+
+  const existingUser = await UserModel.findOne({
+    phone: phone.trim(),
+    ...(excludeUserId ? { _id: { $ne: new Types.ObjectId(excludeUserId) } } : {}),
+  }).lean();
+
+  if (existingUser) {
+    throw new AppError("Phone number already exists.", 400);
+  }
+};
+
+const loadUserForAuthPayload = (userId: string) => UserModel.findById(userId);
+
+const sendVerificationEmail = async (input: {
+  userId: string;
+  email: string;
+  purpose: "EMAIL_VERIFICATION" | "ACCOUNT_UPDATE";
+  subject: string;
+  introText: string;
+  pendingName?: string;
+  pendingEmail?: string;
+  pendingPhone?: string;
+  pendingPasswordHash?: string;
+}) => {
+  const rawToken = generateOpaqueToken(24);
+  await EmailVerificationTokenModel.deleteMany({
+    userId: input.userId,
+    consumedAt: null,
+    purpose: input.purpose,
+  });
+
+  await EmailVerificationTokenModel.create({
+    userId: input.userId,
+    tokenHash: sha256(rawToken),
+    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    purpose: input.purpose,
+    ...(input.pendingName !== undefined ? { pendingName: input.pendingName } : {}),
+    ...(input.pendingEmail !== undefined ? { pendingEmail: input.pendingEmail } : {}),
+    ...(input.pendingPhone !== undefined ? { pendingPhone: input.pendingPhone } : {}),
+    ...(input.pendingPasswordHash !== undefined
+      ? { pendingPasswordHash: input.pendingPasswordHash }
+      : {}),
+  });
+
+  const verificationUrl = `${ENV.APP_BASE_URL}/verify-email?userId=${input.userId}&token=${rawToken}`;
+
+  await sendMail({
+    to: input.email,
+    subject: input.subject,
+    text: `${input.introText}: ${verificationUrl}`,
+    html: `<p>${input.introText} by clicking <a href="${verificationUrl}">this link</a>.</p>`,
+  });
+};
 
 const createSessionPair = async (req: Request, user: {
   _id: Types.ObjectId;
@@ -145,10 +214,8 @@ export const verifyToken = verifyAccessToken;
 
 export const registerService = async (payload: IUser) => {
   const email = normalizeEmail(payload.email);
-  const existingUser = await UserModel.findOne({ email });
-  if (existingUser) {
-    throw new AppError("Email already registered", 400);
-  }
+  await assertUniqueUserEmail(email);
+  await assertUniqueUserPhone(payload.phone?.trim() ?? "");
 
   if (![UserRole.CUSTOMER, UserRole.RESTRO_OWNER].includes(payload.role)) {
     throw new AppError("Only customers and restaurant owners can self-register", 403);
@@ -298,23 +365,54 @@ export const requestEmailVerificationService = async (userId: string) => {
     return { message: "Email already verified" };
   }
 
-  const rawToken = generateOpaqueToken(24);
-  await EmailVerificationTokenModel.deleteMany({ userId: user._id, consumedAt: null });
-  await EmailVerificationTokenModel.create({
-    userId: user._id,
-    tokenHash: sha256(rawToken),
-    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-  });
-
-  const verificationUrl = `${ENV.APP_BASE_URL}/verify-email?userId=${user._id.toString()}&token=${rawToken}`;
-  await sendMail({
-    to: user.email,
+  await sendVerificationEmail({
+    userId: user._id.toString(),
+    email: user.email,
+    purpose: "EMAIL_VERIFICATION",
     subject: "Verify your account",
-    text: `Verify your account: ${verificationUrl}`,
-    html: `<p>Verify your account by clicking <a href="${verificationUrl}">this link</a>.</p>`,
+    introText: "Verify your account",
   });
 
   return { message: "Verification email sent" };
+};
+
+export const requestAccountUpdateVerificationService = async (
+  userId: string,
+  pendingChanges: {
+    name?: string;
+    email?: string;
+    phone?: string;
+    passwordHash?: string;
+  },
+) => {
+  if (!Types.ObjectId.isValid(userId)) {
+    throw new AppError("Invalid userId", 400);
+  }
+
+  const user = await UserModel.findById(userId);
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  const targetEmail = pendingChanges.email ?? user.email;
+  await sendVerificationEmail({
+    userId: user._id.toString(),
+    email: targetEmail,
+    purpose: "ACCOUNT_UPDATE",
+    subject: "Confirm your account changes",
+    introText: "Confirm your account changes",
+    ...(pendingChanges.name !== undefined ? { pendingName: pendingChanges.name } : {}),
+    ...(pendingChanges.email !== undefined ? { pendingEmail: pendingChanges.email } : {}),
+    ...(pendingChanges.phone !== undefined ? { pendingPhone: pendingChanges.phone } : {}),
+    ...(pendingChanges.passwordHash !== undefined
+      ? { pendingPasswordHash: pendingChanges.passwordHash }
+      : {}),
+  });
+
+  return {
+    message: `We sent a verification link to ${targetEmail}. Open that email to finish updating your account.`,
+    targetEmail,
+  };
 };
 
 export const confirmEmailVerificationService = async (userId: string, token: string) => {
@@ -334,12 +432,53 @@ export const confirmEmailVerificationService = async (userId: string, token: str
 
   verification.consumedAt = new Date();
   await verification.save();
+  const user = await loadUserForAuthPayload(userId);
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
 
-  await UserModel.findByIdAndUpdate(userId, {
-    emailVerifiedAt: new Date(),
-  });
+  if (verification.get("purpose") === "ACCOUNT_UPDATE") {
+    const nextEmail = verification.get("pendingEmail") as string | undefined;
+    const nextPhone = verification.get("pendingPhone") as string | undefined;
 
-  return { message: "Email verified" };
+    if (nextEmail && nextEmail !== user.email) {
+      await assertUniqueUserEmail(nextEmail, userId);
+    }
+    if (nextPhone && nextPhone !== (user.phone ?? "")) {
+      await assertUniqueUserPhone(nextPhone, userId);
+    }
+
+    if (verification.get("pendingName")) {
+      user.name = String(verification.get("pendingName")).trim();
+    }
+    if (nextEmail) {
+      user.email = nextEmail;
+      user.emailVerifiedAt = new Date();
+    }
+    if (nextPhone !== undefined) {
+      user.phone = nextPhone;
+    }
+    if (verification.get("pendingPasswordHash")) {
+      user.password = String(verification.get("pendingPasswordHash"));
+    }
+
+    await user.save();
+
+    return {
+      message: "Your account changes have been verified and applied.",
+      user: serializeUser(user),
+      action: "ACCOUNT_UPDATE",
+    };
+  }
+
+  user.emailVerifiedAt = new Date();
+  await user.save();
+
+  return {
+    message: "Email verified.",
+    user: serializeUser(user),
+    action: "EMAIL_VERIFICATION",
+  };
 };
 
 export const createUserService = async (req: Request, payload: IUser) => {

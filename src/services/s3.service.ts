@@ -1,4 +1,9 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ENV } from "../config/env";
 
@@ -49,4 +54,17 @@ export const getSignedUploadUrl = async (input: {
     uploadUrl,
     key: input.key,
   };
+};
+
+export const deleteStoredObject = async (key: string) => {
+  if (!hasS3Config || !key) {
+    return;
+  }
+
+  await client.send(
+    new DeleteObjectCommand({
+      Bucket: ENV.S3_PRIVATE_BUCKET,
+      Key: key,
+    }),
+  );
 };

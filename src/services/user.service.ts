@@ -2,10 +2,18 @@ import bcrypt from "bcryptjs";
 import type { Request } from "express";
 import { Types } from "mongoose";
 import { BranchModel } from "../model/branch.model";
+import { EmailVerificationTokenModel } from "../model/emailVerificationToken.model";
 import { UserModel } from "../model/user.model";
 import type { IBranchOwner, IStaffId } from "../types/branchTypes";
+import { ENV } from "../config/env";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
+import {
+  generateOpaqueToken,
+  normalizeEmail,
+  sha256,
+} from "../utils/security";
+import { sendMail } from "./mail.service";
 
 const MANAGED_ROLES = [UserRole.BRANCH_OWNER, UserRole.STAFF] as const;
 type ManagedRole = (typeof MANAGED_ROLES)[number];
@@ -44,10 +52,34 @@ export interface CreateManagedUserPayload {
   isActive?: boolean;
 }
 
+export interface UpdateOwnAccountPayload {
+  name?: string;
+  email?: string;
+  phone?: string;
+  password?: string;
+}
+
+export interface UpdateOwnAccountResult {
+  verificationRequired: boolean;
+  message: string;
+  user: {
+    id: string;
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    role: UserRole;
+    restroId: string | null;
+    branchIds: { _id: string; name: string }[];
+    gstNumber?: string;
+    emailVerifiedAt?: Date | null;
+    status?: string;
+  };
+  targetEmail?: string;
+}
+
 const isManagedRole = (role: UserRole): role is ManagedRole =>
   role === UserRole.BRANCH_OWNER || role === UserRole.STAFF;
-
-const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 const getRestaurantObjectId = (restaurantId: string) => {
   if (!Types.ObjectId.isValid(restaurantId)) {
@@ -55,6 +87,170 @@ const getRestaurantObjectId = (restaurantId: string) => {
   }
 
   return new Types.ObjectId(restaurantId);
+};
+
+const normalizeName = (name: string) => {
+  const trimmedName = name.trim();
+  if (trimmedName.length < 2) {
+    throw new AppError("Name must be at least 2 characters.", 400);
+  }
+
+  return trimmedName;
+};
+
+const normalizePhone = (phone: string) => {
+  const trimmedPhone = phone.trim();
+  if (!/^[0-9]{10}$/.test(trimmedPhone)) {
+    throw new AppError("Phone number must be exactly 10 digits.", 400);
+  }
+
+  return trimmedPhone;
+};
+
+const validatePasswordStrength = (password: string) => {
+  if (password.trim().length < 6) {
+    throw new AppError("Password must be at least 6 characters.", 400);
+  }
+};
+
+const ensureUserEmailAvailable = async (email: string, excludeUserId?: string) => {
+  const existingUser = await UserModel.findOne({
+    email,
+    ...(excludeUserId ? { _id: { $ne: new Types.ObjectId(excludeUserId) } } : {}),
+  }).lean();
+
+  if (existingUser) {
+    throw new AppError("Email already exists.", 400);
+  }
+};
+
+const ensureUserPhoneAvailable = async (phone: string, excludeUserId?: string) => {
+  const existingUser = await UserModel.findOne({
+    phone,
+    ...(excludeUserId ? { _id: { $ne: new Types.ObjectId(excludeUserId) } } : {}),
+  }).lean();
+
+  if (existingUser) {
+    throw new AppError("Phone number already exists.", 400);
+  }
+};
+
+const assertManagedUserCreationAccess = (
+  req: Request,
+  role: ManagedRole,
+  branchIds: Types.ObjectId[],
+) => {
+  const actorRole = req.user?.role;
+  if (!actorRole) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (actorRole === UserRole.ADMIN) {
+    return;
+  }
+
+  if (actorRole === UserRole.RESTRO_OWNER) {
+    return;
+  }
+
+  if (actorRole === UserRole.BRANCH_OWNER) {
+    if (role !== UserRole.STAFF) {
+      throw new AppError("Branch owners can only create staff accounts.", 403);
+    }
+
+    const allowedBranchIds = new Set(
+      (req.user?.branchIds ?? []).map((branchId) => branchId.toString()),
+    );
+
+    if (!branchIds.length) {
+      throw new AppError("Select at least one branch for the staff member.", 400);
+    }
+
+    const hasInvalidBranch = branchIds.some(
+      (branchId) => !allowedBranchIds.has(branchId.toString()),
+    );
+
+    if (hasInvalidBranch) {
+      throw new AppError("You can only assign staff to your own branches.", 403);
+    }
+
+    return;
+  }
+
+  throw new AppError("Forbidden", 403);
+};
+
+const serializeAuthenticatedUser = (user: {
+  _id: Types.ObjectId;
+  name: string;
+  email: string;
+  phone?: string;
+  role: UserRole;
+  restroId?: Types.ObjectId;
+  branchIds?: Array<Types.ObjectId | { _id: Types.ObjectId; name?: string }> | null;
+  gstNumber?: string;
+  emailVerifiedAt?: Date | null;
+  status?: string;
+}) => ({
+  id: user._id.toString(),
+  _id: user._id.toString(),
+  name: user.name,
+  email: user.email,
+  phone: user.phone ?? "",
+  role: user.role,
+  restroId: user.restroId?.toString() ?? null,
+  branchIds: (user.branchIds ?? []).map((branch) =>
+    branch instanceof Types.ObjectId
+      ? { _id: branch.toString(), name: branch.toString() }
+      : { _id: branch._id.toString(), name: branch.name ?? "Branch" },
+  ),
+  gstNumber: user.gstNumber,
+  emailVerifiedAt: user.emailVerifiedAt ?? null,
+  status: user.status,
+});
+
+const requestOwnAccountUpdateVerification = async (
+  userId: string,
+  currentEmail: string,
+  pendingChanges: {
+    name?: string;
+    email?: string;
+    phone?: string;
+    passwordHash?: string;
+  },
+) => {
+  const rawToken = generateOpaqueToken(24);
+  const targetEmail = pendingChanges.email ?? currentEmail;
+
+  await EmailVerificationTokenModel.deleteMany({
+    userId: new Types.ObjectId(userId),
+    consumedAt: null,
+    purpose: "ACCOUNT_UPDATE",
+  });
+
+  await EmailVerificationTokenModel.create({
+    userId: new Types.ObjectId(userId),
+    tokenHash: sha256(rawToken),
+    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    purpose: "ACCOUNT_UPDATE",
+    ...(pendingChanges.name !== undefined ? { pendingName: pendingChanges.name } : {}),
+    ...(pendingChanges.email !== undefined ? { pendingEmail: pendingChanges.email } : {}),
+    ...(pendingChanges.phone !== undefined ? { pendingPhone: pendingChanges.phone } : {}),
+    ...(pendingChanges.passwordHash !== undefined
+      ? { pendingPasswordHash: pendingChanges.passwordHash }
+      : {}),
+  });
+
+  const verificationUrl = `${ENV.APP_BASE_URL}/verify-email?userId=${userId}&token=${rawToken}`;
+
+  await sendMail({
+    to: targetEmail,
+    subject: "Confirm your account changes",
+    text: `Confirm your account changes: ${verificationUrl}`,
+    html: `<p>Confirm your account changes by clicking <a href="${verificationUrl}">this link</a>.</p>`,
+  });
+
+  return targetEmail;
 };
 
 const assertRestaurantAccess = (req: Request, restaurantId: string) => {
@@ -235,18 +431,18 @@ export const createManagedUserService = async (
 ) => {
   const restaurantId = getManagedRestaurantId(req, payload.restroId);
   const email = normalizeEmail(payload.email);
-
-  const existingUser = await UserModel.findOne({ email });
-  if (existingUser) {
-    throw new AppError("Email already registered", 400);
-  }
+  const phone = normalizePhone(payload.phone);
+  validatePasswordStrength(payload.password);
+  await ensureUserEmailAvailable(email);
+  await ensureUserPhoneAvailable(phone);
 
   const branchIds = await normalizeBranchIds(restaurantId, payload.branchIds ?? []);
+  assertManagedUserCreationAccess(req, payload.role, branchIds);
   const hashedPassword = await bcrypt.hash(payload.password, 12);
   const createData = {
-    name: payload.name.trim(),
+    name: normalizeName(payload.name),
     email,
-    phone: payload.phone.trim(),
+    phone,
     password: hashedPassword,
     role: payload.role,
     restroId: getRestaurantObjectId(restaurantId),
@@ -300,27 +496,27 @@ export const updateManagedUserService = async (
       ? await normalizeBranchIds(restaurantId, payload.branchIds)
       : ((user.branchIds ?? []) as Types.ObjectId[]);
 
-  if (payload.email) {
+  if (payload.email !== undefined) {
     const email = normalizeEmail(payload.email);
-    const existingUser = await UserModel.findOne({
-      email,
-      _id: { $ne: user._id },
-    });
-    if (existingUser) {
-      throw new AppError("Email already registered", 400);
-    }
+    await ensureUserEmailAvailable(email, user._id.toString());
+  }
+
+  if (payload.phone !== undefined) {
+    const phone = normalizePhone(payload.phone);
+    await ensureUserPhoneAvailable(phone, user._id.toString());
   }
 
   const updateData: Record<string, unknown> = {};
 
-  if (payload.name !== undefined) updateData.name = payload.name.trim();
+  if (payload.name !== undefined) updateData.name = normalizeName(payload.name);
   if (payload.email !== undefined) updateData.email = normalizeEmail(payload.email);
-  if (payload.phone !== undefined) updateData.phone = payload.phone.trim();
+  if (payload.phone !== undefined) updateData.phone = normalizePhone(payload.phone);
   if (payload.role !== undefined) updateData.role = payload.role;
   if (payload.branchIds !== undefined) updateData.branchIds = nextBranchIds;
   if (payload.isActive !== undefined) updateData.isActive = payload.isActive;
 
   if (payload.password && payload.password.trim()) {
+    validatePasswordStrength(payload.password);
     updateData.password = await bcrypt.hash(payload.password, 12);
   }
 
@@ -340,4 +536,86 @@ export const updateManagedUserService = async (
   await syncBranchAssignmentsForRestaurant(restaurantId);
 
   return mapManagedUser(updatedUser);
+};
+
+export const updateOwnAccountService = async (
+  req: Request,
+  payload: UpdateOwnAccountPayload,
+): Promise<UpdateOwnAccountResult> => {
+  const currentUserId = req.user?._id?.toString();
+  if (!currentUserId) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  const user = await UserModel.findById(currentUserId).populate({
+    path: "branchIds",
+    select: "name _id",
+  });
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  const nextName = payload.name !== undefined ? normalizeName(payload.name) : undefined;
+  const nextEmail = payload.email !== undefined ? normalizeEmail(payload.email) : undefined;
+  const nextPhone = payload.phone !== undefined ? normalizePhone(payload.phone) : undefined;
+  const nextPassword = payload.password?.trim() ? payload.password : undefined;
+
+  if (nextPassword) {
+    validatePasswordStrength(nextPassword);
+  }
+  if (nextEmail && nextEmail !== user.email) {
+    await ensureUserEmailAvailable(nextEmail, currentUserId);
+  }
+  if (nextPhone && nextPhone !== (user.phone ?? "")) {
+    await ensureUserPhoneAvailable(nextPhone, currentUserId);
+  }
+
+  const updateData: Record<string, unknown> = {};
+  if (nextName !== undefined && nextName !== user.name) {
+    updateData.name = nextName;
+  }
+  if (nextPhone !== undefined && nextPhone !== (user.phone ?? "")) {
+    updateData.phone = nextPhone;
+  }
+
+  const hasSensitiveChanges =
+    (nextEmail !== undefined && nextEmail !== user.email) || Boolean(nextPassword);
+
+  if (!hasSensitiveChanges) {
+    if (!Object.keys(updateData).length) {
+      throw new AppError("No changes detected.", 400);
+    }
+
+    const updatedUser = await UserModel.findByIdAndUpdate(currentUserId, updateData, {
+      new: true,
+      runValidators: true,
+    }).populate({
+      path: "branchIds",
+      select: "name _id",
+    });
+
+    if (!updatedUser) {
+      throw new AppError("User not found", 404);
+    }
+
+    return {
+      verificationRequired: false,
+      message: "Your profile was updated successfully.",
+      user: serializeAuthenticatedUser(updatedUser),
+    };
+  }
+
+  const targetEmail = await requestOwnAccountUpdateVerification(currentUserId, user.email, {
+    ...(nextName !== undefined ? { name: nextName } : {}),
+    ...(nextEmail !== undefined && nextEmail !== user.email ? { email: nextEmail } : {}),
+    ...(nextPhone !== undefined ? { phone: nextPhone } : {}),
+    ...(nextPassword ? { passwordHash: await bcrypt.hash(nextPassword, 12) } : {}),
+  });
+
+  return {
+    verificationRequired: true,
+    message: `We sent a verification link to ${targetEmail}. Open that email to finish updating your account.`,
+    user: serializeAuthenticatedUser(user),
+    targetEmail,
+  };
 };

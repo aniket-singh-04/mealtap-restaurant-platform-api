@@ -3,6 +3,7 @@ import {
   menuView,
   getMenuByBranch,
   menuCreate,
+  deleteMenu,
   updateMenu,
   getMenuById,
   createMenuUploadUrl,
@@ -12,6 +13,7 @@ import {
   viewMenuSchema,
   menuBranchIdSchema,
   createMenuSchema,
+  createMenuUploadUrlSchema,
   updateMenuSchema,
   menuIdSchema,
 } from "../validators/menu.validator";
@@ -43,6 +45,7 @@ router.post(
   "/uploads/presign",
   checkAuth,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  validate(createMenuUploadUrlSchema),
   createMenuUploadUrl,
 );
 
@@ -53,6 +56,14 @@ router.patch(
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
   validate(updateMenuSchema),
   updateMenu
+);
+
+router.delete(
+  "/:menuId",
+  checkAuth,
+  authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  validate(menuIdSchema),
+  deleteMenu,
 );
 
 export default router;

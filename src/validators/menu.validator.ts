@@ -52,6 +52,15 @@ export const createMenuSchema = z.object({
   body: menuBodySchema,
 });
 
+export const createMenuUploadUrlSchema = z.object({
+  body: z.object({
+    restaurantId: z.string().trim().min(1, "Restaurant ID is required"),
+    branchId: z.string().trim().min(1, "Branch ID is required"),
+    fileName: z.string().trim().min(1, "File name is required"),
+    contentType: z.string().trim().min(1, "Content type is required"),
+  }),
+});
+
 export const updateMenuSchema = z.object({
   params: z.object({
     menuId: z.string().trim().min(1, "Menu ID is required"),

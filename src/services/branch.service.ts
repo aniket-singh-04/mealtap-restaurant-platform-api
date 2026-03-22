@@ -28,6 +28,21 @@ const toObjectId = (value: string, label: string) => {
   return new Types.ObjectId(value);
 };
 
+const assertRestaurantAccess = (req: Request, restaurantId: string) => {
+  if (!req.user?._id) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (req.user.role === UserRole.ADMIN) {
+    return;
+  }
+
+  const currentRestaurantId = req.user.restroId?.toString();
+  if (!currentRestaurantId || currentRestaurantId !== restaurantId) {
+    throw new AppError("Forbidden", 403);
+  }
+};
+
 /* =====================
    CREATE BRANCH
 ===================== */
@@ -90,11 +105,14 @@ export const createBranchService = async (req: Request, payload: IBranch) => {
    GET BRANCHES BY RESTAURANT
 ===================== */
 export const getBranchesByRestaurantService = async (
+    req: Request,
     restaurantId: string
 ) => {
     if (!Types.ObjectId.isValid(restaurantId)) {
         throw new AppError("Invalid restaurantId", 400);
     }
+
+    assertRestaurantAccess(req, restaurantId);
 
     const branches = await BranchModel.find({ restaurantId }).lean();
     return branches;
@@ -103,7 +121,7 @@ export const getBranchesByRestaurantService = async (
 /* =====================
    GET BRANCH BY ID
 ===================== */
-export const getBranchByIdService = async (branchId: string) => {
+export const getBranchByIdService = async (req: Request, branchId: string) => {
     if (!Types.ObjectId.isValid(branchId)) {
         throw new AppError("Invalid branchId", 400);
     }
@@ -111,6 +129,8 @@ export const getBranchByIdService = async (branchId: string) => {
     if (!branch) {
         throw new AppError("Branch not found", 404);
     }
+
+    assertRestaurantAccess(req, branch.restaurantId.toString());
 
     return branch;
 };
@@ -131,11 +151,7 @@ export const updateBranchService = async (
     }
 
     const restaurantId = branch.restaurantId.toString();
-    const currentRestaurantId = req.user?.restroId?.toString();
-
-    if (req.user?.role !== UserRole.ADMIN && currentRestaurantId !== restaurantId) {
-        throw new AppError("Forbidden", 403);
-    }
+    assertRestaurantAccess(req, restaurantId);
 
     if (data.name !== undefined) branch.name = data.name.trim();
     if (data.address !== undefined) branch.address = data.address.trim();

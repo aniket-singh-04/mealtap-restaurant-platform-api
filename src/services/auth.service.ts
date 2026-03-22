@@ -188,7 +188,15 @@ export const createUserService = async (req: Request, payload: IUser) => {
     ...(payload.branchIds ? { branchIds: payload.branchIds.map((branchId) => branchId.toString()) } : {}),
     ...(payload.restroId ? { restroId: payload.restroId.toString() } : {}),
     ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
+    phone: payload.phone || "", // <--- default to empty string if undefined
   });
+
+  // return createManagedUserService(req, {
+  //     ...createPayload,
+  //     ...(payload.branchIds ? { branchIds: payload.branchIds.map((branchId) => branchId.toString()) } : {}),
+  //     ...(payload.restroId ? { restroId: payload.restroId.toString() } : {}),
+  //     ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
+  //   });
 };
 
 

@@ -15,6 +15,7 @@ import {
   loginSchema,
   confirmEmailVerificationSchema,
 } from "../validators/auth.validator";
+import { createManagedUserSchema } from "../validators/user.validator";
 import { authorize } from "../middlewares/authorize";
 import { UserRole } from "../types/userType";
 import checkAuth from "../middlewares/auth";
@@ -26,7 +27,13 @@ router.post("/register", validate(registerSchema), register); // validation chec
 router.post("/login", validate(loginSchema), login);
 router.post("/refresh", refresh);
 router.post("/logout",  logout);
-router.post("/createuser",checkAuth, authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER), CreateNewUser); 
+router.post(
+  "/createuser",
+  checkAuth,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  validate(createManagedUserSchema),
+  CreateNewUser,
+); 
 router.get("/me", protect, authMe);
 router.post("/verify-email/request", protect, requestEmailVerification);
 router.post("/verify-email/confirm", validate(confirmEmailVerificationSchema), confirmEmailVerification);

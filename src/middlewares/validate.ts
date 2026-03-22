@@ -1,5 +1,5 @@
-import { z, ZodType } from "zod";
-import { Request, Response, NextFunction } from "express";
+import type { NextFunction, Request, Response } from "express";
+import type { ZodType } from "zod";
 
 export const validate =
   (schema: ZodType<unknown>) =>
@@ -9,10 +9,30 @@ export const validate =
       params: req.params,
       query: req.query,
     });
+
     if (!result.success) {
+      const fieldErrors = result.error.issues
+        .filter((issue) => issue.path.length > 0)
+        .map((issue) => ({
+          field: issue.path.join("."),
+          message: issue.message,
+        }));
+
+      const formErrors = result.error.issues
+        .filter((issue) => issue.path.length === 0)
+        .map((issue) => issue.message);
+
       return res.status(400).json({
-        message: "Validation failed",
-        errors: z.treeifyError(result.error),
+        success: false,
+        requestId: req.requestId,
+        message:
+          formErrors[0] ??
+          fieldErrors[0]?.message ??
+          "Validation failed.",
+        details: {
+          formErrors,
+          fieldErrors,
+        },
       });
     }
 

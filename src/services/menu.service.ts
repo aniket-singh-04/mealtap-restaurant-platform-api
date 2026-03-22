@@ -1,8 +1,16 @@
+import type { Request } from "express";
 import { Types } from "mongoose";
+import { BranchModel } from "../model/branch.model";
+import { OrderModel as CartItemModel } from "../model/cartItem.model";
 import { MenuModel } from "../model/menu.model";
+import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import { MenuImage, MenuType } from "../types/menuType";
-import { getSignedReadUrl, getSignedUploadUrl } from "./s3.service";
+import {
+  deleteStoredObject,
+  getSignedReadUrl,
+  getSignedUploadUrl,
+} from "./s3.service";
 
 type ViewMenuOptions = {
   restaurantId?: string;
@@ -19,7 +27,7 @@ const toObjectId = (value: string, fieldName: string) => {
 };
 
 const normalizeBranchIds = (branchIds: string[]) => {
-  const uniqueBranchIds = [...new Set(branchIds.filter(Boolean))];// Removes falsy values from the array , Falsy values in JavaScript: false, 0, "", null, undefined, NaN . set send only unique value 
+  const uniqueBranchIds = [...new Set(branchIds.filter(Boolean))];
 
   if (!uniqueBranchIds.length) {
     throw new AppError("At least one branch ID is required", 400);
@@ -32,6 +40,65 @@ const normalizeBranchIds = (branchIds: string[]) => {
   });
 
   return uniqueBranchIds;
+};
+
+const assertRestaurantBranchRelation = async (
+  restaurantId: string,
+  branchIds: string[],
+) => {
+  const restaurantObjectId = toObjectId(restaurantId, "restaurantId");
+  const branchObjectIds = branchIds.map((branchId) => toObjectId(branchId, "branchId"));
+
+  const matchingBranchCount = await BranchModel.countDocuments({
+    _id: { $in: branchObjectIds },
+    restaurantId: restaurantObjectId,
+  });
+
+  if (matchingBranchCount !== branchObjectIds.length) {
+    throw new AppError("One or more branches do not belong to this restaurant.", 400);
+  }
+};
+
+const assertMenuWriteAccess = (
+  req: Request,
+  restaurantId: string,
+  branchIds: string[],
+) => {
+  const actorRole = req.user?.role;
+  if (!actorRole) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (actorRole === UserRole.ADMIN) {
+    return;
+  }
+
+  const currentRestaurantId = req.user?.restroId?.toString();
+  if (!currentRestaurantId || currentRestaurantId !== restaurantId) {
+    throw new AppError("You do not have access to this restaurant.", 403);
+  }
+
+  if (actorRole === UserRole.RESTRO_OWNER) {
+    return;
+  }
+
+  if (actorRole === UserRole.BRANCH_OWNER) {
+    const allowedBranchIds = new Set(
+      (req.user?.branchIds ?? []).map((branchId) => branchId.toString()),
+    );
+
+    const hasForbiddenBranch = branchIds.some(
+      (branchId) => !allowedBranchIds.has(branchId),
+    );
+
+    if (hasForbiddenBranch) {
+      throw new AppError("You can only manage menu items for your own branches.", 403);
+    }
+
+    return;
+  }
+
+  throw new AppError("Forbidden", 403);
 };
 
 const normalizeAddOns = (addOns: MenuType["addOns"] = []) =>
@@ -56,7 +123,60 @@ const normalizeImages = (images: MenuImage[] = []) =>
     }))
     .sort((left, right) => (left.displayOrder ?? 0) - (right.displayOrder ?? 0));
 
-const buildMenuDocument = (payload: MenuType, branchId: string) => ({
+const getStorageKeys = (
+  images: Array<{ s3Key?: string; url?: string }> = [],
+) =>
+  Array.from(
+    new Set(
+      images
+        .map((image) => image.s3Key ?? image.url ?? "")
+        .map((value) => value.trim())
+        .filter(
+          (value) =>
+            Boolean(value) &&
+            !value.startsWith("http://") &&
+            !value.startsWith("https://") &&
+            !value.startsWith("data:"),
+        ),
+    ),
+  );
+
+const cleanupOrphanedStorageKeys = async (
+  keys: string[],
+  excludeMenuId?: string,
+) => {
+  if (!keys.length) {
+    return [] as string[];
+  }
+
+  const failedKeys: string[] = [];
+
+  for (const key of keys) {
+    const stillReferenced = await MenuModel.exists({
+      "images.s3Key": key,
+      ...(excludeMenuId ? { _id: { $ne: new Types.ObjectId(excludeMenuId) } } : {}),
+    });
+
+    if (stillReferenced) {
+      continue;
+    }
+
+    try {
+      await deleteStoredObject(key);
+    } catch (error) {
+      console.error(`Unable to delete menu asset ${key}:`, error);
+      failedKeys.push(key);
+    }
+  }
+
+  return failedKeys;
+};
+
+const buildMenuDocument = (
+  payload: MenuType,
+  branchId: string,
+  images = normalizeImages(payload.images ?? []),
+) => ({
   restaurantId: toObjectId(payload.restaurantId, "restaurantId"),
   branchId: toObjectId(branchId, "branchId"),
   name: payload.name.trim(),
@@ -64,7 +184,7 @@ const buildMenuDocument = (payload: MenuType, branchId: string) => ({
   price: Number(payload.price),
   addOns: normalizeAddOns(payload.addOns),
   category: payload.category.trim(),
-  images: normalizeImages(payload.images ?? []),
+  images,
   isVeg: payload.isVeg ?? true,
   isSpicy: payload.isSpicy ?? false,
   has3DModel: payload.has3DModel ?? false,
@@ -153,10 +273,13 @@ export const getMenuByIdService = async (menuId: string) => {
 /* =====================
    CREATE MENU
 ===================== */
-export const createMenuService = async (payload: MenuType) => {
+export const createMenuService = async (req: Request, payload: MenuType) => {
   const branchIds = normalizeBranchIds(payload.branchIds);
+  await assertRestaurantBranchRelation(payload.restaurantId, branchIds);
+  assertMenuWriteAccess(req, payload.restaurantId, branchIds);
+  const normalizedImages = normalizeImages(payload.images ?? []);
   const menusToCreate = branchIds.map((branchId) => ({
-    ...buildMenuDocument(payload, branchId),
+    ...buildMenuDocument(payload, branchId, normalizedImages),
     menuVersion: 1,
   }));
 
@@ -171,14 +294,39 @@ export const createMenuService = async (payload: MenuType) => {
 /* =====================
    UPDATE MENU
 ===================== */
-export const updateMenuService = async (menuId: string, payload: MenuType) => {
+export const updateMenuService = async (
+  req: Request,
+  menuId: string,
+  payload: MenuType,
+) => {
   const menuObjectId = toObjectId(menuId, "menuId");
   const branchIds = normalizeBranchIds(payload.branchIds);
   const nextBranchId = branchIds[0];
+  const nextImages = normalizeImages(payload.images ?? []);
 
   if (!nextBranchId) {
     throw new AppError("At least one branch ID is required", 400);
   }
+
+  const existingMenu = await MenuModel.findOne({
+    _id: menuObjectId,
+    isDeleted: false,
+  }).lean();
+
+  if (!existingMenu) {
+    throw new AppError("Menu item not found", 404);
+  }
+
+  const existingRestaurantId = existingMenu.restaurantId.toString();
+  const existingBranchId = existingMenu.branchId.toString();
+  assertMenuWriteAccess(req, existingRestaurantId, [existingBranchId]);
+
+  if (payload.restaurantId !== existingRestaurantId) {
+    throw new AppError("Menu restaurant cannot be changed.", 400);
+  }
+
+  await assertRestaurantBranchRelation(payload.restaurantId, branchIds);
+  assertMenuWriteAccess(req, payload.restaurantId, branchIds);
 
   const updatedMenu = await MenuModel.findOneAndUpdate(
     {
@@ -186,7 +334,7 @@ export const updateMenuService = async (menuId: string, payload: MenuType) => {
       isDeleted: false,
     },
     {
-      $set: buildMenuDocument(payload, nextBranchId),
+      $set: buildMenuDocument(payload, nextBranchId, nextImages),
       $inc: { menuVersion: 1 },
     },
     {
@@ -199,15 +347,75 @@ export const updateMenuService = async (menuId: string, payload: MenuType) => {
     throw new AppError("Menu item not found", 404);
   }
 
-  return serializeMenu(updatedMenu);
+  const removedKeys = getStorageKeys(existingMenu.images ?? []).filter(
+    (key) => !getStorageKeys(nextImages).includes(key),
+  );
+  const failedKeys = await cleanupOrphanedStorageKeys(removedKeys);
+
+  return {
+    menu: await serializeMenu(updatedMenu),
+    ...(failedKeys.length
+      ? {
+          warning:
+            "Menu was updated, but one or more old images could not be removed from storage.",
+        }
+      : {}),
+  };
 };
 
-export const createMenuUploadUrlService = async (input: {
-  restaurantId: string;
-  branchId: string;
-  fileName: string;
-  contentType: string;
-}) => {
+export const deleteMenuService = async (req: Request, menuId: string) => {
+  const menuObjectId = toObjectId(menuId, "menuId");
+  const menu = await MenuModel.findOne({
+    _id: menuObjectId,
+    isDeleted: false,
+  }).lean();
+
+  if (!menu) {
+    throw new AppError("Menu item not found", 404);
+  }
+
+  assertMenuWriteAccess(req, menu.restaurantId.toString(), [menu.branchId.toString()]);
+
+  const imageKeys = getStorageKeys(menu.images ?? []);
+  const failedKeys = await cleanupOrphanedStorageKeys(imageKeys, menuId);
+
+  if (failedKeys.length) {
+    throw new AppError(
+      "We could not delete one or more menu images. Please try again.",
+      502,
+      { imageKeys: failedKeys },
+    );
+  }
+
+  await Promise.all([
+    CartItemModel.deleteMany({ menuId: menuObjectId }),
+    MenuModel.deleteOne({ _id: menuObjectId }),
+  ]);
+
+  return {
+    menuId,
+    message: "Menu item deleted successfully.",
+  };
+};
+
+export const createMenuUploadUrlService = async (
+  req: Request,
+  input: {
+    restaurantId: string;
+    branchId: string;
+    fileName: string;
+    contentType: string;
+  },
+) => {
+  toObjectId(input.restaurantId, "restaurantId");
+  toObjectId(input.branchId, "branchId");
+  await assertRestaurantBranchRelation(input.restaurantId, [input.branchId]);
+  assertMenuWriteAccess(req, input.restaurantId, [input.branchId]);
+
+  if (!input.contentType.trim().startsWith("image/")) {
+    throw new AppError("Only image uploads are allowed.", 400);
+  }
+
   const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9.\-_]/g, "-");
   const key = `restaurants/${input.restaurantId}/branches/${input.branchId}/menu/${Date.now()}-${sanitizedFileName}`;
 

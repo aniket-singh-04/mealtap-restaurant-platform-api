@@ -4,6 +4,7 @@ import {
   createMenuUploadUrlService,
   viewMenuService,
   createMenuService,
+  deleteMenuService,
   updateMenuService,
   getMenuByIdService,
 } from "../services/menu.service";
@@ -52,7 +53,7 @@ export const getMenuByBranch = asyncHandler(
 ===================== */
 export const menuCreate = asyncHandler(
   async (req: Request<{}, {}, MenuType>, res: Response) => {
-    const menu = await createMenuService(req.body);
+    const menu = await createMenuService(req, req.body);
 
     res.status(201).json({
       success: true,
@@ -81,13 +82,28 @@ export const getMenuById = asyncHandler(
 ===================== */
 export const updateMenu = asyncHandler(
   async (req: Request<{ menuId: string }, {}, MenuType>, res: Response) => {
-    const menu = await updateMenuService(req.params.menuId, req.body);
+    const result = await updateMenuService(req, req.params.menuId, req.body);
 
     res.status(200).json({
       success: true,
-      data: menu,
+      data: result.menu,
+      ...(result.warning ? { warning: result.warning } : {}),
     });
   }
+);
+
+export const deleteMenu = asyncHandler(
+  async (req: Request<{ menuId: string }>, res: Response) => {
+    const result = await deleteMenuService(req, req.params.menuId);
+
+    res.status(200).json({
+      success: true,
+      message: result.message,
+      data: {
+        menuId: result.menuId,
+      },
+    });
+  },
 );
 
 export const createMenuUploadUrl = asyncHandler(
@@ -95,7 +111,7 @@ export const createMenuUploadUrl = asyncHandler(
     req: Request<{}, {}, { restaurantId: string; branchId: string; fileName: string; contentType: string }>,
     res: Response,
   ) => {
-    const data = await createMenuUploadUrlService(req.body);
+    const data = await createMenuUploadUrlService(req, req.body);
 
     res.status(200).json({
       success: true,

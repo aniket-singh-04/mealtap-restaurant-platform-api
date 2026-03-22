@@ -16,7 +16,6 @@ const refreshCookieOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
   sameSite: "lax" as const,
-  maxAge: 7 * 24 * 60 * 60 * 1000,
   signed: true,
 };
 
@@ -42,7 +41,7 @@ export const login = asyncHandler(async (req, res: Response) => {
   const { email, password, phone } = req.body;
   const { user, accessToken, refreshToken } = await loginService(req, email, password, phone);
 
-  res.cookie("rid", refreshToken, refreshCookieOptions);
+  res.cookie("rid", refreshToken, { ...refreshCookieOptions, maxAge: 7 * 24 * 60 * 60 * 1000, });
 
   res.status(200).json({
     success: true,
@@ -61,7 +60,7 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
   }
 
   const result = await refreshSessionService(refreshToken);
-  res.cookie("rid", result.refreshToken, refreshCookieOptions);
+  res.cookie("rid", result.refreshToken, { ...refreshCookieOptions, maxAge: 7 * 24 * 60 * 60 * 1000, });
 
   res.status(200).json({
     success: true,

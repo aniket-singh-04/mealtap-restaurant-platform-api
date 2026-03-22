@@ -35,7 +35,6 @@ export const CartItemSchema = new Schema<ICartItem>(
         userId: {
             type: Schema.Types.ObjectId,
             required: true,
-            index: true,
         },
 
         restaurantId: {

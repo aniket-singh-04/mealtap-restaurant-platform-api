@@ -15,10 +15,8 @@ const UserSchema = new Schema<IUser>(
     email: {
       type: String,
       required: true,
-      unique: true,
       lowercase: true,
       trim: true,
-      // index: true,
     },
 
     phone: {
@@ -97,91 +95,3 @@ UserSchema.index({ role: 1, restroId: 1 });
 UserSchema.index({ role: 1, branchIds: 1 });
 
 export const UserModel = model<IUser>("User", UserSchema);
-
-// import { Schema, model } from "mongoose";
-// import { IUser } from "../types/userType";
-
-// /* ==========================
-//    USER SCHEMA
-// ========================== */
-
-// const UserSchema = new Schema<IUser>(
-//   {
-//     username: {
-//       type: String,
-//       required: true,
-//       trim: true,
-//     },
-
-//     email: {
-//       type: String,
-//       required: true,
-//       lowercase: true,
-//       // trim: true,
-//       unique: true,
-//       index: true,
-//     },
-
-//     phoneNumber: {
-//       type: String,
-//       required: true,
-//       // unique: true,
-//       index: true,
-//     },
-
-//     role: {
-//       type: String,
-//       enum: ["ADMIN", "SYSTEM", "CUSTOMER"],
-//       // default: "CUSTOMER",
-//       required: true,
-//       index: true,
-//     },
-
-//     restaurantId: {
-//       type: Schema.Types.ObjectId,
-//       ref: "Restaurant",
-//       index: true,
-//       required: function () {
-//         return this.role === "ADMIN";
-//       },
-//     },
-//   },
-//   {
-//     timestamps: true,
-//     versionKey: false,
-//   }
-// );
-// // /**
-// //  * Indexes for fast lookup
-// //  * (login + admin queries)
-// //  */
-// // UserSchema.index({ email: 1 });
-// // UserSchema.index({ phoneNumber: 1 });
-
-// export const UserModel = model<IUser>("User", UserSchema);
-
-// /* ==========================
-//    AUTH SCHEMA
-// ========================== */
-
-// const UserAuthSchema = new Schema(
-//   {
-//     userId: {
-//       type: Schema.Types.ObjectId,
-//       ref: "User",
-//       required: true,
-//       unique: true,
-//     },
-
-//     passwordHash: {
-//       type: String,
-//       required: true,
-//     },
-//   },
-//   {
-//     timestamps: false,
-//     versionKey: false,
-//   }
-// );
-
-// export const UserAuthModel = model("UserAuth", UserAuthSchema);

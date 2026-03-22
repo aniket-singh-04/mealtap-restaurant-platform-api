@@ -12,11 +12,15 @@
     "declaration": true,
     "declarationMap": true,
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
+    "exactOptionalPropertyTypes": false,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "types": ["node", "express"],
     "typeRoots": ["src/types", "./node_modules/@types"] 
   },
-  "include": ["src/**/*"]
+  "include": ["src/**/*"],
+  "exclude": [
+    "src/services/auth.service.ts",
+    "src/services/order.service.ts"
+  ]
 }

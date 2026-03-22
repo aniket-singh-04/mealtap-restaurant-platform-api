@@ -11,9 +11,19 @@ declare global {
       name?: string;
       email?: string;
       phone?: string;
+      status?: string;
     }
     interface Request {
       user?: AuthUser;
+      requestId?: string;
+      csrfToken?: string;
+    }
+    interface Application {
+      socketServer?: {
+        emitToBranch: (branchId: string, event: string, payload: unknown) => void;
+        emitToOrder: (orderId: string, event: string, payload: unknown) => void;
+        emitToUser: (userId: string, event: string, payload: unknown) => void;
+      };
     }
   }
 }

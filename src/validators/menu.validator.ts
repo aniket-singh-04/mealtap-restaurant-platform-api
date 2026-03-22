@@ -6,12 +6,20 @@ const addOnSchema = z.object({
   isAvailable: z.coerce.boolean().default(true),
 });
 
-const imageSchema = z.object({
-  url: z.string().trim().min(1, "Image URL is required"),
-  altText: z.string().trim().optional(),
-  isPrimary: z.coerce.boolean().optional(),
-  displayOrder: z.coerce.number().int().nonnegative().optional(),
-});
+const imageSchema = z
+  .object({
+    url: z.string().trim().min(1, "Image URL is required").optional(),
+    s3Key: z.string().trim().min(1, "Image key is required").optional(),
+    mimeType: z.string().trim().optional(),
+    sizeBytes: z.coerce.number().int().nonnegative().optional(),
+    altText: z.string().trim().optional(),
+    isPrimary: z.coerce.boolean().optional(),
+    displayOrder: z.coerce.number().int().nonnegative().optional(),
+  })
+  .refine((image) => Boolean(image.url || image.s3Key), {
+    message: "Image URL or key is required",
+    path: ["s3Key"],
+  });
 
 const ratingSchema = z.object({
   average: z.coerce.number().min(0).max(5),
@@ -55,6 +63,12 @@ export const viewMenuSchema = z.object({
   query: z.object({
     restaurantId: z.string().trim().min(1).optional(),
     branchId: z.string().trim().min(1).optional(),
+  }),
+});
+
+export const menuBranchIdSchema = z.object({
+  params: z.object({
+    branchId: z.string().trim().min(1, "Branch ID is required"),
   }),
 });
 

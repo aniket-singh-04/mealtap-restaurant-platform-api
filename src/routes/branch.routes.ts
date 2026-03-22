@@ -13,8 +13,8 @@ const router = Router();
 // POST /branches
 router.post("/create-branch", authorize(UserRole.RESTRO_OWNER), createBranch);
 
-// GET /branches/:restaurantId
-router.get("/:restaurantId", authorize(UserRole.ADMIN , UserRole.RESTRO_OWNER), getBranchesByRestaurant);
+// GET /branches/restaurant/:restaurantId
+router.get("/restaurant/:restaurantId", authorize(UserRole.ADMIN , UserRole.RESTRO_OWNER), getBranchesByRestaurant);
 
 // GET /branches/:branchId
 router.get("/:branchId", authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER), getBranchById);

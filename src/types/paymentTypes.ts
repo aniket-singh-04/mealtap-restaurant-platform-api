@@ -1,35 +1,45 @@
 import { Types } from "mongoose";
 
-/* =========================
-   ENUMS
-========================= */
-
 export enum PaymentProvider {
   RAZORPAY = "RAZORPAY",
+  CASH = "CASH",
+}
+
+export enum PaymentPurpose {
+  ADVANCE = "ADVANCE",
+  FINAL_SETTLEMENT = "FINAL_SETTLEMENT",
+  REFUND = "REFUND",
 }
 
 export enum PaymentStatus {
   INITIATED = "INITIATED",
   SUCCESS = "SUCCESS",
+  PENDING_CUSTOMER_ACTION = "PENDING_CUSTOMER_ACTION",
+  AUTHORIZED = "AUTHORIZED",
+  CAPTURED = "CAPTURED",
   FAILED = "FAILED",
+  RETRYABLE_FAILED = "RETRYABLE_FAILED",
+  REFUND_INITIATED = "REFUND_INITIATED",
   REFUNDED = "REFUNDED",
 }
 
-/* =========================
-   PAYMENT INTERFACE
-========================= */
-
 export interface IPayment {
   orderId: Types.ObjectId;
-
+  branchId: Types.ObjectId;
+  customerId: Types.ObjectId;
   provider: PaymentProvider;
-  providerRefId: string;
-
+  purpose: PaymentPurpose;
+  idempotencyKey: string;
+  providerRefId?: string;
+  providerPaymentId?: string;
   amount: number;
   currency: string;
-
   status: PaymentStatus;
-
+  retries?: number;
+  metadata?: Record<string, unknown>;
+  lastFailureCode?: string;
+  lastFailureMessage?: string;
   capturedAt?: Date;
-  createdAt: Date;
+  createdAt?: Date;
+  updatedAt?: Date;
 }

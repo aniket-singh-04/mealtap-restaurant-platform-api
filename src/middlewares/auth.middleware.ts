@@ -1,8 +1,7 @@
-import jwt, { JwtPayload } from "jsonwebtoken";
 import { Request, Response, NextFunction } from "express";
 import { AppError } from "../utils/AppError";
-import { ENV } from "../config/env";
 import { UserModel } from "../model/user.model";
+import { verifyAccessToken } from "../services/auth-core.service";
 
 export const protect = async (
   req: Request,
@@ -22,23 +21,9 @@ export const protect = async (
     throw new AppError("Unauthorized", 401);
   }
 
-  const decoded = jwt.verify(token, ENV.JWT_SECRET);
+  const payload = verifyAccessToken(token);
 
-  // ✅ TYPE NARROWING (THIS IS THE KEY)
-  if (
-    typeof decoded !== "object" ||
-    decoded === null ||
-    !("id" in decoded)
-  ) {
-    throw new AppError("Invalid token payload", 401);
-  }
-
-//admin eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjY5NWQ1NWVhYzQwNmQ2MWRiMGJhNTVhMiIsImlhdCI6MTc2NzcyNDUyMiwiZXhwIjoxNzY4MzI5MzIyfQ.UwAvZQxKrKBgBym7MI7bN1LJDiUxbCcWIM9UhYRAyvI
-
-
-  const payload = decoded as JwtPayload & { id: string };
-
-  const user = await UserModel.findById(payload.id);
+  const user = await UserModel.findById(payload.userId);
   if (!user) {
     throw new AppError("User no longer exists", 401);
   }

@@ -1,5 +1,5 @@
 import { model, Schema, Types } from "mongoose";
-import { IUser, UserRole } from "../types/userType";
+import { IUser, UserRole, UserStatus } from "../types/userType";
 
 export type UserType = IUser & { _id: Types.ObjectId };
 
@@ -18,7 +18,7 @@ const UserSchema = new Schema<IUser>(
       unique: true,
       lowercase: true,
       trim: true,
-      index: true,
+      // index: true,
     },
 
     phone: {
@@ -35,6 +35,13 @@ const UserSchema = new Schema<IUser>(
       type: String,
       enum: Object.values(UserRole),
       required: true,
+      index: true,
+    },
+
+    status: {
+      type: String,
+      enum: Object.values(UserStatus),
+      default: UserStatus.ACTIVE,
       index: true,
     },
 
@@ -66,6 +73,11 @@ const UserSchema = new Schema<IUser>(
       default: true,
     },
 
+    emailVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+
     lastLoginAt: {
       type: Date,
     },
@@ -75,6 +87,14 @@ const UserSchema = new Schema<IUser>(
     versionKey: false,
   }
 );
+
+UserSchema.index(
+  { email: 1 },
+  { unique: true }
+);
+
+UserSchema.index({ role: 1, restroId: 1 });
+UserSchema.index({ role: 1, branchIds: 1 });
 
 export const UserModel = model<IUser>("User", UserSchema);
 

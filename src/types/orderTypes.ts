@@ -1,17 +1,26 @@
 import { Types } from "mongoose";
 
-/* =====================
-   ENUMS
-===================== */
-
 export enum OrderType {
   DINE_IN = "DINE_IN",
   TAKEAWAY = "TAKEAWAY",
 }
 
+export enum OrderSource {
+  QR_DINE_IN = "QR_DINE_IN",
+  STAFF_CREATED = "STAFF_CREATED",
+}
+
+export enum PaymentCollectionMode {
+  ONLINE_ADVANCE = "ONLINE_ADVANCE",
+  CASH_CONFIRMED_BY_STAFF = "CASH_CONFIRMED_BY_STAFF",
+}
+
 export enum OrderStatus {
   CREATED = "CREATED",
   HALF_PAID = "HALF_PAID",
+  PENDING_VALIDATION = "PENDING_VALIDATION",
+  AWAITING_ADVANCE_PAYMENT = "AWAITING_ADVANCE_PAYMENT",
+  AWAITING_CASH_CONFIRMATION = "AWAITING_CASH_CONFIRMATION",
   PLACED = "PLACED",
   ACCEPTED = "ACCEPTED",
   PREPARING = "PREPARING",
@@ -20,19 +29,17 @@ export enum OrderStatus {
   CANCELLED = "CANCELLED",
 }
 
-
 export enum PaymentStatus {
-  NO_PAID= "NO_PAID",
-  HALF_PAID = "HALF_PAID",
-  FULL_PAID = "FULL_PAID",
+  NO_PAID = "NO_PAID",
+  PENDING = "PENDING",
+  PARTIALLY_SETTLED = "PARTIALLY_SETTLED",
+  FULLY_SETTLED = "FULLY_SETTLED",
+  REFUND_PENDING = "REFUND_PENDING",
+  REFUNDED = "REFUNDED",
 }
 
-/* =====================
-   SNAPSHOTS
-===================== */
-
 export interface OrderAddonSnapshot {
-    // addonId: Types.ObjectId;
+  code?: string;
   nameSnapshot: string;
   priceDeltaSnapshot: number;
 }
@@ -43,6 +50,7 @@ export interface OrderItemSnapshot {
   priceSnapshot: number;
   addonsSnapshot: OrderAddonSnapshot[];
   quantity: number;
+  lineTotalSnapshot?: number;
 }
 
 export interface OrderTotalsSnapshot {
@@ -53,40 +61,56 @@ export interface OrderTotalsSnapshot {
   grandTotal: number;
 }
 
-/* =====================
-   ORDER INTERFACE
-===================== */
+export interface OrderPaymentSnapshot {
+  mode: PaymentCollectionMode;
+  advanceRequired: number;
+  advanceReceived: number;
+  remainingDue: number;
+  settlementStatus: PaymentStatus;
+  cashConfirmedBy?: Types.ObjectId;
+  cashConfirmedAt?: Date;
+}
 
 export interface IOrder {
   restaurantId: Types.ObjectId;
   branchId: Types.ObjectId;
   tableId?: Types.ObjectId;
-
   userId: Types.ObjectId;
-
   orderType: OrderType;
+  orderSource?: OrderSource;
   OrderStatus: OrderStatus;
-
   itemsSnapshot: OrderItemSnapshot[];
   totalsSnapshot: OrderTotalsSnapshot;
-
   paymentStatus: PaymentStatus;
   paymentId?: Types.ObjectId;
-
+  paymentSnapshot?: OrderPaymentSnapshot;
+  stateVersion?: number;
+  notes?: string;
   statusHistory: {
     state: OrderStatus;
-    actor: "customer" | "admin" | "system";
+    actor: "customer" | "admin" | "staff" | "system";
+    actorId?: Types.ObjectId;
     timestamp: Date;
+    reason?: string;
   }[];
-
-  createdAt: Date;
+  createdAt?: Date;
+  updatedAt?: Date;
   completedAt?: Date;
 }
-// MOdify
+
 export interface ModifyOrderBody {
   items: {
     menuId: string;
     quantity: number;
     addOns?: { name: string; price: number }[];
   }[];
+  notes?: string;
+}
+
+export interface CreateOrderBody extends ModifyOrderBody {
+  restaurantId: string;
+  branchId: string;
+  tableId: string;
+  orderType: OrderType;
+  paymentMode: PaymentCollectionMode;
 }

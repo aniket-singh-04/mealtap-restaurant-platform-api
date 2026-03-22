@@ -30,6 +30,7 @@ export const verifyToken = (token: string) => {
    REGISTER
 ===================== */
 
+
 export const registerService = async (payload: IUser) => {
   const { email, password, role } = payload;
 
@@ -189,3 +190,6 @@ export const createUserService = async (req: Request, payload: IUser) => {
     ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
   });
 };
+
+
+export * from "./auth-core.service";

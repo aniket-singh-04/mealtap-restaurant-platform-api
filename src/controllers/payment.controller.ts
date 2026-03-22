@@ -1,156 +1,140 @@
-import { Request, Response, NextFunction } from "express";
-import { Types } from "mongoose";
-import { PaymentModel } from "../model/payment.model";
-import { OrderModel } from "../model/order.model";
+import type { Request, Response } from "express";
+import { asyncHandler } from "../utils/asyncHandler";
+import { PaymentAttemptModel } from "../model/paymentAttempt.model";
 import {
-  PaymentProvider,
-  PaymentStatus,
-} from "../types/paymentTypes";
-import { PaymentStatus as OrderPaymentStatus } from "../types/orderTypes";
+  capturePaymentAttemptService,
+  capturePaymentAttemptByProviderRefService,
+  initiatePaymentService,
+  listPaymentsForOrderService,
+  markPaymentFailedService,
+  refundPaymentService,
+  verifyRazorpayWebhookSignature,
+} from "../services/payment-core.service";
+import { PaymentPurpose } from "../types/paymentTypes";
 
-/* =========================
-   CREATE PAYMENT (INIT)
-========================= */
+export const createPayment = asyncHandler(
+  async (req: Request<{ orderId: string }>, res: Response) => {
+    const idempotencyKey =
+      (req.headers["idempotency-key"] as string | undefined) ??
+      req.body?.idempotencyKey;
 
-interface CreatePaymentBody {
-  orderId: string;
-  provider: PaymentProvider;
-  providerRefId: string;
-  amount: number;
-}
-
-export const createPayment = async (
-  req: Request<{}, {}, CreatePaymentBody>,
-  res: Response,
-  next: NextFunction
-): Promise<Response | void> => {
-  try {
-    const { orderId, provider, providerRefId, amount } = req.body;
-
-    if (
-      !orderId ||
-      !provider ||
-      !providerRefId ||
-      amount === undefined
-    ) {
+    if (!idempotencyKey) {
       return res.status(400).json({
         success: false,
-        message: "Missing payment fields",
+        message: "Idempotency-Key is required",
       });
     }
 
-    if (!Types.ObjectId.isValid(orderId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid orderId",
-      });
-    }
-
-    const order = await OrderModel.findById(orderId);
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: "Order not found",
-      });
-    }
-
-    const payment = await PaymentModel.create({
-      orderId,
-      provider,
-      providerRefId,
-      amount,
-      currency: "INR",
-      status: PaymentStatus.INITIATED,
+    const payment = await initiatePaymentService({
+      actor: req.user,
+      orderId: req.params.orderId,
+      purpose: req.body?.purpose ?? PaymentPurpose.ADVANCE,
+      idempotencyKey,
     });
 
-    return res.status(201).json({
+    res.status(201).json({
       success: true,
       data: payment,
     });
-  } catch (error) {
-    next(error);
-  }
-};
+  },
+);
 
-
-// confirm payment
-interface ConfirmPaymentBody {
-  providerRefId: string;
-}
-
-export const confirmPayment = async (
-  req: Request<{ paymentId: string }, {}, ConfirmPaymentBody>,
-  res: Response,
-  next: NextFunction
-): Promise<Response | void> => {
-  try {
-    const { paymentId } = req.params;
-
-    const payment = await PaymentModel.findById(paymentId);
-    if (!payment) {
-      return res.status(404).json({
-        success: false,
-        message: "Payment not found",
-      });
-    }
-
-    if (payment.status !== PaymentStatus.INITIATED) {
-      return res.status(400).json({
-        success: false,
-        message: "Payment already processed",
-      });
-    }
-
-    payment.status = PaymentStatus.SUCCESS;
-    payment.capturedAt = new Date();
-    await payment.save();
-
-    await OrderModel.findByIdAndUpdate(payment.orderId, {
-      paymentStatus: OrderPaymentStatus.FULL_PAID,
+export const confirmPayment = asyncHandler(
+  async (req: Request<{ paymentId: string }>, res: Response) => {
+    const payment = await capturePaymentAttemptService({
+      paymentAttemptId: req.params.paymentId,
+      providerPaymentId: req.body?.providerPaymentId,
+      amount: req.body?.amount,
     });
 
-    return res.status(200).json({
+    res.status(200).json({
       success: true,
       message: "Payment confirmed",
+      data: payment,
     });
-  } catch (error) {
-    next(error);
-  }
-};
+  },
+);
 
+export const failPayment = asyncHandler(
+  async (req: Request<{ paymentId: string }>, res: Response) => {
+    const payment = await markPaymentFailedService({
+      paymentAttemptId: req.params.paymentId,
+      code: req.body?.code,
+      message: req.body?.message,
+      retryable: req.body?.retryable,
+    });
 
-// refund payment
-export const refundPayment = async (
-  req: Request<{ paymentId: string }>,
-  res: Response,
-  next: NextFunction
-): Promise<Response | void> => {
-  try {
-    const { paymentId } = req.params;
+    res.status(200).json({
+      success: true,
+      message: "Payment marked failed",
+      data: payment,
+    });
+  },
+);
 
-    const payment = await PaymentModel.findById(paymentId);
-    if (!payment) {
-      return res.status(404).json({
-        success: false,
-        message: "Payment not found",
-      });
-    }
+export const refundPayment = asyncHandler(
+  async (req: Request<{ paymentId: string }>, res: Response) => {
+    const payment = await refundPaymentService(req.params.paymentId);
 
-    if (payment.status !== PaymentStatus.SUCCESS) {
-      return res.status(400).json({
-        success: false,
-        message: "Only successful payments can be refunded",
-      });
-    }
-
-    payment.status = PaymentStatus.REFUNDED;
-    await payment.save();
-
-    return res.status(200).json({
+    res.status(200).json({
       success: true,
       message: "Payment refunded",
+      data: payment,
     });
-  } catch (error) {
-    next(error);
-  }
-};
+  },
+);
+
+export const listOrderPayments = asyncHandler(
+  async (req: Request<{ orderId: string }>, res: Response) => {
+    const payments = await listPaymentsForOrderService(req.user, req.params.orderId);
+
+    res.status(200).json({
+      success: true,
+      count: payments.length,
+      data: payments,
+    });
+  },
+);
+
+export const razorpayWebhook = asyncHandler(
+  async (req: Request, res: Response) => {
+    const signature = req.headers["x-razorpay-signature"];
+    const rawBody = JSON.stringify(req.body);
+
+    if (!verifyRazorpayWebhookSignature(rawBody, typeof signature === "string" ? signature : undefined)) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid Razorpay signature",
+      });
+    }
+
+    const event = req.body?.event;
+    const paymentEntity = req.body?.payload?.payment?.entity;
+    const orderEntity = req.body?.payload?.order?.entity;
+
+    if (event === "payment.captured" && paymentEntity) {
+      await capturePaymentAttemptByProviderRefService({
+        providerRefId: orderEntity?.id,
+        providerPaymentId: paymentEntity.id,
+        amount: paymentEntity.amount,
+      });
+    }
+
+    if (event === "payment.failed" && paymentEntity) {
+      const matchingAttempt = await PaymentAttemptModel.findOne({
+        providerRefId: paymentEntity.order_id,
+      });
+
+      if (matchingAttempt?._id) {
+        await markPaymentFailedService({
+          paymentAttemptId: matchingAttempt._id.toString(),
+          code: paymentEntity.error_code,
+          message: paymentEntity.error_description,
+          retryable: true,
+        });
+      }
+    }
+
+    return res.status(200).json({ success: true });
+  },
+);

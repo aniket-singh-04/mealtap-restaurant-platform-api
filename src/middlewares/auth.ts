@@ -1,21 +1,22 @@
 import { NextFunction, Request, Response } from "express";
 import { UserModel } from "../model/user.model";
-import { verifyToken } from "../services/auth.service";
+import { verifyAccessToken } from "../services/auth-core.service";
+import { AppError } from "../utils/AppError";
 export default async function checkAuth(
   req: Request,
-  res: Response,
+  _res: Response,
   next: NextFunction
 ) {
   try {
-    const sid = req.signedCookies?.sid;
-    if (!sid) {
-      return res.status(401).json({ message: "Unauthorized: No session" });
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith("Bearer ")) {
+      return next(new AppError("Unauthorized", 401));
     }
-    const { userId } = verifyToken(sid);
+    const { userId } = verifyAccessToken(authHeader.slice("Bearer ".length));
 
     const user = await UserModel.findOne({ _id: userId }).lean();
     if (!user) {
-      return res.status(401).json({ message: "Unauthorized: Invalid session" });
+      return next(new AppError("Unauthorized", 401));
     }
 
     req.user = user;

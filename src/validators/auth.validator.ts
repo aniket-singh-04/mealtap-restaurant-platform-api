@@ -22,7 +22,7 @@ export const registerSchema = z.object({
 export const loginSchema = z.object({
   body: z
     .object({
-      email: z.email("Invalid email address").optional().or(z.literal("")),
+      email: z.string().email("Invalid email address").optional().or(z.literal("")),
       phone: z
         .string()
         .regex(/^[0-9]{10}$/, "Phone number must be exactly 10 digits")
@@ -34,4 +34,11 @@ export const loginSchema = z.object({
       (data) => (data.email && data.email !== "") || (data.phone && data.phone !== ""),
       { message: "Either email or phone is required" }
     ),
+});
+
+export const confirmEmailVerificationSchema = z.object({
+  body: z.object({
+    userId: z.string().min(1, "userId is required"),
+    token: z.string().min(1, "token is required"),
+  }),
 });

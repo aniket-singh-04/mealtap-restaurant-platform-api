@@ -16,9 +16,14 @@ export async function connectDB() {
       console.error("❌ MongoDB error:", err);
     });
 
-    await mongoose.connect(
-      `${ENV.MONGO_URI}&replicaSet=${ENV.MONGO_REPLICA_SET}&directConnection=true`
-    );
+    const connectionUri = ENV.MONGO_REPLICA_SET
+      ? `${ENV.MONGO_URI}${ENV.MONGO_URI.includes("?") ? "&" : "?"}replicaSet=${ENV.MONGO_REPLICA_SET}`
+      : ENV.MONGO_URI;
+
+    await mongoose.connect(connectionUri, {
+      maxPoolSize: 20,
+      serverSelectionTimeoutMS: 10000,
+    });
   } catch (err) {
     console.error("❌ Failed to connect to MongoDB", err);
     process.exit(1); // HARD FAIL

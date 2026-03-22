@@ -1,31 +1,5 @@
 import { Types } from "mongoose";
 
-export interface IUser {
-
-  name: string;
-  email: string;
-  phone: string;
-
-  password: string;
-  role: UserRole;
-  gstNumber?: string;
-
-  // Multi-tenant ownership
-  restroId?: Types.ObjectId;   // RESTRO_OWNER, BRANCH_OWNER, STAFF
-  branchIds?: Types.ObjectId[] | null;   // BRANCH_OWNER, STAFF
-
-  // Audit & control
-  createdBy?: Types.ObjectId;  // ADMIN / RESTRO_OWNER / BRANCH_OWNER
-  isActive?: boolean;
-
-  lastLoginAt?: Date;
-
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-
-
 export enum UserRole {
   ADMIN = "ADMIN",
   RESTRO_OWNER = "RESTRO_OWNER",
@@ -33,31 +7,57 @@ export enum UserRole {
   STAFF = "STAFF",
   CUSTOMER = "CUSTOMER",
 }
+
+export enum UserStatus {
+  ACTIVE = "ACTIVE",
+  INVITED = "INVITED",
+  DISABLED = "DISABLED",
+}
+
 export enum Permission {
-  // Auth & Users
   CREATE_BRANCH_OWNER = "CREATE_BRANCH_OWNER",
   CREATE_STAFF = "CREATE_STAFF",
-
-  // Orders
   CREATE_ORDER = "CREATE_ORDER",
   MODIFY_ORDER = "MODIFY_ORDER",
   CANCEL_ORDER = "CANCEL_ORDER",
   ADVANCE_ORDER_STATE = "ADVANCE_ORDER_STATE",
   VIEW_ORDERS = "VIEW_ORDERS",
-
-  // Restaurant / Branch
   MANAGE_RESTRO = "MANAGE_RESTRO",
   MANAGE_BRANCH = "MANAGE_BRANCH",
-
-  // Payments
   PROCESS_PAYMENT = "PROCESS_PAYMENT",
-
-  // System
   MANAGE_USERS = "MANAGE_USERS",
+  VIEW_ANALYTICS = "VIEW_ANALYTICS",
+  CONFIRM_CASH_PAYMENT = "CONFIRM_CASH_PAYMENT",
 }
+
+export interface IUser {
+  name: string;
+  email: string;
+  phone?: string;
+  password: string;
+  role: UserRole;
+  status?: UserStatus;
+  gstNumber?: string;
+  restroId?: Types.ObjectId;
+  branchIds?: Types.ObjectId[] | null;
+  createdBy?: Types.ObjectId;
+  isActive?: boolean;
+  emailVerifiedAt?: Date | null;
+  lastLoginAt?: Date | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export const ROLE_LEVEL: Record<UserRole, number> = {
+  [UserRole.CUSTOMER]: 10,
+  [UserRole.STAFF]: 30,
+  [UserRole.BRANCH_OWNER]: 50,
+  [UserRole.RESTRO_OWNER]: 70,
+  [UserRole.ADMIN]: 100,
+};
+
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   [UserRole.ADMIN]: Object.values(Permission),
-
   [UserRole.RESTRO_OWNER]: [
     Permission.MANAGE_RESTRO,
     Permission.MANAGE_BRANCH,
@@ -65,20 +65,22 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     Permission.CREATE_STAFF,
     Permission.VIEW_ORDERS,
     Permission.ADVANCE_ORDER_STATE,
+    Permission.VIEW_ANALYTICS,
+    Permission.CONFIRM_CASH_PAYMENT,
   ],
-
   [UserRole.BRANCH_OWNER]: [
     Permission.MANAGE_BRANCH,
     Permission.CREATE_STAFF,
     Permission.VIEW_ORDERS,
     Permission.ADVANCE_ORDER_STATE,
+    Permission.VIEW_ANALYTICS,
+    Permission.CONFIRM_CASH_PAYMENT,
   ],
-
   [UserRole.STAFF]: [
     Permission.VIEW_ORDERS,
     Permission.ADVANCE_ORDER_STATE,
+    Permission.CONFIRM_CASH_PAYMENT,
   ],
-
   [UserRole.CUSTOMER]: [
     Permission.CREATE_ORDER,
     Permission.MODIFY_ORDER,

@@ -1,40 +1,124 @@
-import { globalErrorHandler } from "./src/middlewares/error.middleware";
-import express, { Application } from "express";
-import { connectDB } from "./src/config/db";
-import cookieParser from "cookie-parser";
-import { ENV } from "./src/config/env";
+import crypto from "crypto";
+import http from "http";
 import cors from "cors";
-import restaurantRoutes from "./src/routes/restaurant.routes";
-import paymentRoutes from "./src/routes/payment.routes";
-import branchRoutes from "./src/routes/branch.routes";
-import orderRoutes from "./src/routes/order.routes";
-import authRoutes from "./src/routes/auth.routes";
-import menuRoutes from "./src/routes/menu.routes";
-import userRoutes from "./src/routes/user.routes";
+import cookieParser from "cookie-parser";
+import express, { Application, Request } from "express";
+import helmet from "helmet";
+import mongoSanitize from "express-mongo-sanitize";
+import hpp from "hpp";
+import rateLimit from "express-rate-limit";
+import { Server as SocketIOServer } from "socket.io";
+import { connectDB } from "./src/config/db";
+import { ENV } from "./src/config/env";
+import { globalErrorHandler } from "./src/middlewares/error.middleware";
 import checkAuth from "./src/middlewares/auth";
-// import checkAuth from "./src/middleware/auth";
+import { verifyAccessToken } from "./src/services/auth-core.service";
+import analyticsRoutes from "./src/routes/analytics.routes";
+import authRoutes from "./src/routes/auth.routes";
+import branchRoutes from "./src/routes/branch.routes";
+import menuRoutes from "./src/routes/menu.routes";
+import orderRoutes from "./src/routes/order.routes";
+import paymentRoutes from "./src/routes/payment.routes";
+import restaurantRoutes from "./src/routes/restaurant.routes";
+import tableRoutes from "./src/routes/table.routes";
+import userRoutes from "./src/routes/user.routes";
+import { setSocketServer } from "./src/utils/socket";
+
+type RequestWithRequestId = Request & {
+  requestId?: string;
+};
 
 const app: Application = express();
-app.use(express.json());
-app.use(cookieParser(ENV.MY_COOKIE_SECRETE_KEY));
+const server = http.createServer(app);
+const io = new SocketIOServer(server, {
+  cors: {
+    origin: ENV.CORS_ORIGIN.split(",").map((origin) => origin.trim()),
+    credentials: true,
+  },
+});
+
+setSocketServer(io);
+
+app.use((req, _res, next) => {
+  const request = req as RequestWithRequestId;
+  request.requestId = crypto.randomUUID();
+  next();
+});
+app.use(helmet());
 app.use(
   cors({
-    origin: [
-      "http://localhost:5173",
-    ],
+    origin: ENV.CORS_ORIGIN.split(",").map((origin) => origin.trim()),
     credentials: true,
   }),
 );
+app.use(express.json({ limit: "1mb" }));
+app.use(cookieParser(ENV.MY_COOKIE_SECRETE_KEY));
+app.use(mongoSanitize());
+app.use(hpp());
+app.use(
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+  }),
+);
+
 await connectDB();
+
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) {
+    return next();
+  }
+
+  try {
+    const decoded = verifyAccessToken(token);
+    socket.data.userId = decoded.userId;
+    socket.data.branchIds = decoded.branchIds ?? [];
+    socket.data.restroId = decoded.restroId ?? null;
+    return next();
+  } catch (error) {
+    return next(new Error("Unauthorized"));
+  }
+});
+
+io.on("connection", (socket) => {
+  socket.emit("socket.ready", {
+    connectionId: socket.id,
+    serverTime: new Date().toISOString(),
+  });
+
+  if (socket.data.userId) {
+    socket.join(`user:${socket.data.userId}`);
+  }
+
+  for (const branchId of socket.data.branchIds ?? []) {
+    socket.join(`branch:${branchId}`);
+  }
+
+  socket.on("order.subscribe", (orderId: string) => {
+    socket.join(`order:${orderId}`);
+  });
+
+  socket.on("branch.subscribe", (branchId: string) => {
+    if ((socket.data.branchIds ?? []).includes(branchId)) {
+      socket.join(`branch:${branchId}`);
+    }
+  });
+});
+
 const API_V1 = "/api/v1";
 
 app.use(`${API_V1}/auth`, authRoutes);
 app.use(`${API_V1}/users`, checkAuth, userRoutes);
 app.use(`${API_V1}/restaurants`, checkAuth, restaurantRoutes);
 app.use(`${API_V1}/branches`, checkAuth, branchRoutes);
-app.use(`${API_V1}/menu`,checkAuth, menuRoutes);
+app.use(`${API_V1}/menu`, menuRoutes);
 app.use(`${API_V1}/orders`, orderRoutes);
 app.use(`${API_V1}/payments`, paymentRoutes);
+app.use(`${API_V1}/tables`, tableRoutes);
+app.use(`${API_V1}/analytics`, analyticsRoutes);
 
 app.get(`${API_V1}/health`, (_req, res) => {
   res.status(200).json({
@@ -46,7 +130,6 @@ app.get(`${API_V1}/health`, (_req, res) => {
 
 app.use(globalErrorHandler);
 
-const PORT = Number(ENV.PORT) || 3000;
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
+server.listen(ENV.PORT, () => {
+  console.log(`Server running on port ${ENV.PORT}`);
 });

@@ -1,19 +1,51 @@
-import { model, Schema } from 'mongoose'
+import { model, Schema } from "mongoose";
 
-const sessionSchema = new Schema({
+const sessionSchema = new Schema(
+  {
     userId: {
-        type: Schema.Types.ObjectId,
-        required: true
+      type: Schema.Types.ObjectId,
+      required: true,
+      index: true,
+      ref: "User",
     },
-    createAT:{
-        type: Date,
-        default: Date.now,
-        expires: 3600
-    }
-}, {
-    strict: 'throw',
-    versionKey: false
-})
+    refreshTokenHash: {
+      type: String,
+      required: true,
+    },
+    jti: {
+      type: String,
+      required: true,
+      unique: true,
+      index: true,
+    },
+    userAgentHash: {
+      type: String,
+    },
+    ipHash: {
+      type: String,
+    },
+    expiresAt: {
+      type: Date,
+      required: true,
+      expires: 0,
+    },
+    rotatedAt: {
+      type: Date,
+    },
+    revokedAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+  },
+  {
+    timestamps: true,
+    strict: "throw",
+    versionKey: false,
+  },
+);
 
-const Session = model('Session', sessionSchema)
-export default Session
+sessionSchema.index({ userId: 1, revokedAt: 1 });
+
+const Session = model("Session", sessionSchema);
+export default Session;

@@ -1,24 +1,46 @@
-function requireEnv(key: string): string {
-  const value = process.env[key];
-  if (!value) {
-    console.error(`❌ Missing required env variable: ${key}`);
-    process.exit(1); // HARD CRASH
+const getEnv = (key: string, fallback?: string) => {
+  const value = process.env[key] ?? fallback;
+  if (value === undefined) {
+    throw new Error(`Missing required env variable: ${key}`);
   }
   return value;
-}
+};
+
+const getNumberEnv = (key: string, fallback: number) => {
+  const raw = process.env[key];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (Number.isNaN(parsed)) {
+    throw new Error(`Invalid numeric env variable: ${key}`);
+  }
+  return parsed;
+};
 
 export const ENV = {
-  PORT: Number(requireEnv("PORT")),
-
-  MONGO_URI: requireEnv("MONGO_URI"),
-  MONGO_REPLICA_SET: requireEnv("MONGO_REPLICA_SET"),
-  JWT_SECRET: requireEnv("JWT_SECRET"),
-  MY_COOKIE_SECRETE_KEY: requireEnv("MY_COOKIE_SECRETE_KEY"),
-
-  // RAZORPAY_KEY_ID: requireEnv("RAZORPAY_KEY_ID"),
-  // RAZORPAY_KEY_SECRET: requireEnv("RAZORPAY_KEY_SECRET"),
-
-  // CORS_ORIGIN: requireEnv("CORS_ORIGIN"),
+  NODE_ENV: getEnv("NODE_ENV", "development"),
+  PORT: getNumberEnv("PORT", 2300),
+  APP_NAME: getEnv("APP_NAME", "restaurant-ordering-platform"),
+  APP_BASE_URL: getEnv("APP_BASE_URL", "http://localhost:5173"),
+  CORS_ORIGIN: getEnv("CORS_ORIGIN", "http://localhost:5173"),
+  MONGO_URI: getEnv("MONGO_URI", "mongodb://127.0.0.1:27017/restaurant-ordering"),
+  MONGO_REPLICA_SET: process.env.MONGO_REPLICA_SET ?? "",
+  JWT_SECRET: getEnv("JWT_SECRET", "dev-access-secret"),
+  JWT_ACCESS_SECRET: getEnv("JWT_ACCESS_SECRET", process.env.JWT_SECRET ?? "dev-access-secret"),
+  JWT_REFRESH_SECRET: getEnv("JWT_REFRESH_SECRET", "dev-refresh-secret"),
+  MY_COOKIE_SECRETE_KEY: getEnv("MY_COOKIE_SECRETE_KEY", "dev-cookie-secret"),
+  ACCESS_TOKEN_TTL_MINUTES: getNumberEnv("ACCESS_TOKEN_TTL_MINUTES", 15),
+  REFRESH_TOKEN_TTL_DAYS: getNumberEnv("REFRESH_TOKEN_TTL_DAYS", 7),
+  ORDER_ADVANCE_PERCENT: getNumberEnv("ORDER_ADVANCE_PERCENT", 50),
+  RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID ?? "",
+  RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET ?? "",
+  RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET ?? "",
+  SMTP_HOST: process.env.SMTP_HOST ?? "",
+  SMTP_PORT: getNumberEnv("SMTP_PORT", 587),
+  SMTP_USER: process.env.SMTP_USER ?? "",
+  SMTP_PASS: process.env.SMTP_PASS ?? "",
+  EMAIL_FROM: getEnv("EMAIL_FROM", "no-reply@restaurant.local"),
+  AWS_REGION: getEnv("AWS_REGION", "ap-south-1"),
+  S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
 };
 
 

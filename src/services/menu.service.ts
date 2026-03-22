@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import { MenuModel } from "../model/menu.model";
 import { AppError } from "../utils/AppError";
 import { MenuImage, MenuType } from "../types/menuType";
+import { getSignedReadUrl, getSignedUploadUrl } from "./s3.service";
 
 type ViewMenuOptions = {
   restaurantId?: string;
@@ -18,7 +19,7 @@ const toObjectId = (value: string, fieldName: string) => {
 };
 
 const normalizeBranchIds = (branchIds: string[]) => {
-  const uniqueBranchIds = [...new Set(branchIds.filter(Boolean))];
+  const uniqueBranchIds = [...new Set(branchIds.filter(Boolean))];// Removes falsy values from the array , Falsy values in JavaScript: false, 0, "", null, undefined, NaN . set send only unique value 
 
   if (!uniqueBranchIds.length) {
     throw new AppError("At least one branch ID is required", 400);
@@ -44,9 +45,11 @@ const normalizeAddOns = (addOns: MenuType["addOns"] = []) =>
 
 const normalizeImages = (images: MenuImage[] = []) =>
   images
-    .filter((image) => image?.url?.trim())
+    .filter((image) => image?.s3Key?.trim() || image?.url?.trim())
     .map((image, index) => ({
-      url: image.url.trim(),
+      s3Key: (image.s3Key ?? image.url ?? "").trim(),
+      mimeType: image.mimeType?.trim(),
+      sizeBytes: image.sizeBytes,
       altText: image.altText?.trim(),
       isPrimary: image.isPrimary ?? index === 0,
       displayOrder: image.displayOrder ?? index,
@@ -71,14 +74,24 @@ const buildMenuDocument = (payload: MenuType, branchId: string) => ({
   rating: payload.rating ?? { average: 0, count: 0 },
 });
 
-const serializeMenu = (menu: any) => ({
-  ...menu,
-  _id: menu._id?.toString?.() ?? menu._id,
-  restaurantId: menu.restaurantId?.toString?.() ?? menu.restaurantId,
-  branchId: menu.branchId?.toString?.() ?? menu.branchId,
-  branchIds: menu.branchId ? [menu.branchId.toString()] : [],
-  image: menu.images?.[0]?.url ?? "",
-});
+const serializeMenu = async (menu: any) => {
+  const images = await Promise.all(
+    (menu.images ?? []).map(async (image: any) => ({
+      ...image,
+      url: await getSignedReadUrl(image.s3Key),
+    })),
+  );
+
+  return {
+    ...menu,
+    _id: menu._id?.toString?.() ?? menu._id,
+    restaurantId: menu.restaurantId?.toString?.() ?? menu.restaurantId,
+    branchId: menu.branchId?.toString?.() ?? menu.branchId,
+    branchIds: menu.branchId ? [menu.branchId.toString()] : [],
+    images,
+    image: images?.[0]?.url ?? "",
+  };
+};
 
 /* =====================
    VIEW MENU
@@ -116,7 +129,7 @@ export const viewMenuService = async ({
     .sort({ category: 1, name: 1 })
     .lean();
 
-  return menuList.map(serializeMenu);
+  return Promise.all(menuList.map(serializeMenu));
 };
 
 /* =====================
@@ -142,14 +155,15 @@ export const getMenuByIdService = async (menuId: string) => {
 ===================== */
 export const createMenuService = async (payload: MenuType) => {
   const branchIds = normalizeBranchIds(payload.branchIds);
-
   const menusToCreate = branchIds.map((branchId) => ({
     ...buildMenuDocument(payload, branchId),
     menuVersion: 1,
   }));
 
   const createdMenus = await MenuModel.insertMany(menusToCreate);
-  const serializedMenus = createdMenus.map((menu) => serializeMenu(menu.toObject()));
+  const serializedMenus = await Promise.all(
+    createdMenus.map((menu) => serializeMenu(menu.toObject())),
+  );
 
   return serializedMenus.length === 1 ? serializedMenus[0] : serializedMenus;
 };
@@ -186,4 +200,19 @@ export const updateMenuService = async (menuId: string, payload: MenuType) => {
   }
 
   return serializeMenu(updatedMenu);
+};
+
+export const createMenuUploadUrlService = async (input: {
+  restaurantId: string;
+  branchId: string;
+  fileName: string;
+  contentType: string;
+}) => {
+  const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9.\-_]/g, "-");
+  const key = `restaurants/${input.restaurantId}/branches/${input.branchId}/menu/${Date.now()}-${sanitizedFileName}`;
+
+  return getSignedUploadUrl({
+    key,
+    contentType: input.contentType,
+  });
 };

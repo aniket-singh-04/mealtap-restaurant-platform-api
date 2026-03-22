@@ -76,7 +76,6 @@ export const getBranchesByRestaurant = asyncHandler(
 ===================== */
 export const getBranchById = asyncHandler(
   async (req: Request<{ branchId: string }>, res: Response) => {
-    console.log('first')
     const branch = await getBranchByIdService(req.params.branchId);
 
     res.status(200).json({

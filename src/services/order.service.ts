@@ -12,10 +12,12 @@ import {
   OrderStatus,
 } from "../types/orderTypes";
 import { AppError } from "../utils/AppError";
+export * from "./order-core.service";
 
 /* =========================
    CREATE ORDER
 ========================= */
+
 
 export const createOrderService = async (payload: {
   restaurantId: string;
@@ -257,10 +259,26 @@ export const deleteOrderService = async (orderId: string) => {
    ADVANCE ORDER STATE
 ========================= */
 
-export const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
-  [OrderStatus.CREATED]: [OrderStatus.HALF_PAID],
+export const allowedTransitions : Record<OrderStatus, OrderStatus[]> = {
+  [OrderStatus.CREATED]: [OrderStatus.HALF_PAID, OrderStatus.CANCELLED],
 
-  [OrderStatus.HALF_PAID]: [OrderStatus.PLACED],
+  [OrderStatus.HALF_PAID]: [OrderStatus.PLACED, OrderStatus.CANCELLED],
+
+  [OrderStatus.PENDING_VALIDATION]: [
+    OrderStatus.AWAITING_ADVANCE_PAYMENT,
+    OrderStatus.AWAITING_CASH_CONFIRMATION,
+    OrderStatus.CANCELLED,
+  ],
+
+  [OrderStatus.AWAITING_ADVANCE_PAYMENT]: [
+    OrderStatus.PLACED,
+    OrderStatus.CANCELLED,
+  ],
+
+  [OrderStatus.AWAITING_CASH_CONFIRMATION]: [
+    OrderStatus.PLACED,
+    OrderStatus.CANCELLED,
+  ],
 
   [OrderStatus.PLACED]: [
     OrderStatus.ACCEPTED,
@@ -325,6 +343,7 @@ export const advanceOrderStatusService = async (
 
   await order.save();
 };
+
 //old export const advanceOrderStatusService = async ( 
 //   orderId: string,
 //   nextState: OrderStatus
@@ -381,14 +400,16 @@ export const completePaymentService = async (orderId: string) => {
     throw new AppError("Cannot complete payment for cancled order", 403);
   }
 
-  if (order.paymentStatus === PaymentStatus.FULL_PAID) {
+  if (order.paymentStatus === PaymentStatus.FULLY_SETTLED) {
     throw new AppError("Payment already completed", 400);
   }
   let moneyPayByUser ; // ye login payment ke time likhna hai aur staff ke pass permission hoga order accept karen ke lye on the behafe of cas
   if(moneyPayByUser === 'half of the order'){
-    order.paymentStatus = PaymentStatus.HALF_PAID;
+    order.paymentStatus = PaymentStatus.PARTIALLY_SETTLED;
   }if (moneyPayByUser === 'full pay') {
-    order.paymentStatus = PaymentStatus.FULL_PAID;
+    order.paymentStatus = PaymentStatus.FULLY_SETTLED;
   }
   await order.save();
 };
+
+

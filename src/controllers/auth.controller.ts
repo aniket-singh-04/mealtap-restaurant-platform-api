@@ -1,13 +1,30 @@
-import { registerService, loginService, generateToken, authMeService, logoutService, createUserService } from "../services/auth.service";
+import type { Request, Response } from "express";
+import {
+  authMeService,
+  confirmEmailVerificationService,
+  createUserService,
+  loginService,
+  logoutService,
+  refreshSessionService,
+  registerService,
+  requestEmailVerificationService,
+} from "../services/auth-core.service";
 import { asyncHandler } from "../utils/asyncHandler";
-import { response, Response } from "express";
+import { AppError } from "../utils/AppError";
+
+const refreshCookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+  signed: true,
+};
 
 /* =====================
    REGISTER
 ===================== */
 
 export const register = asyncHandler(async (req, res: Response) => {
-
   const result = await registerService(req.body);
 
   res.status(201).json({
@@ -23,40 +40,37 @@ export const register = asyncHandler(async (req, res: Response) => {
 
 export const login = asyncHandler(async (req, res: Response) => {
   const { email, password, phone } = req.body;
+  const { user, accessToken, refreshToken } = await loginService(req, email, password, phone);
 
-
-  const { user, sessionId } = await loginService(email, password, phone);
-
-  // Generate JWT with session tracking
-  const token = generateToken({
-    userId: user._id.toString(),
-    sessionId: sessionId.toString(),
-  });
-
-  res.cookie("sid", token, {
-    httpOnly: true,
-    // secure: process.env.NODE_ENV === "production", // only secure in prod
-    // sameSite: process.env.NODE_ENV === "production" ? "none" : "lax", // 'lax' works for localhost
-    secure: true,
-    sameSite: 'none',
-    maxAge: 7 * 24 * 60 * 60 * 60 * 1000, // 7 days
-    signed: true,
-  });
+  res.cookie("rid", refreshToken, refreshCookieOptions);
 
   res.status(200).json({
     success: true,
     message: "Login successful",
     data: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      role: user.role,
-      restroId: user?.restroId
+      accessToken,
+      user,
     },
   });
 });
 
+export const refresh = asyncHandler(async (req: Request, res: Response) => {
+  const refreshToken = req.signedCookies?.rid;
+  if (!refreshToken) {
+    throw new AppError("Refresh token missing", 401);
+  }
+
+  const result = await refreshSessionService(refreshToken);
+  res.cookie("rid", result.refreshToken, refreshCookieOptions);
+
+  res.status(200).json({
+    success: true,
+    data: {
+      accessToken: result.accessToken,
+      user: result.user,
+    },
+  });
+});
 
 
 /* =====================
@@ -64,65 +78,39 @@ export const login = asyncHandler(async (req, res: Response) => {
 ===================== */
 
 export const authMe = asyncHandler(async (req, res: Response) => {
-  const token = req.signedCookies?.sid;
-
-  if (!token) {
-    return res.status(401).json({ success: false });
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith("Bearer ")) {
+    throw new AppError("Unauthorized", 401);
   }
+  const user = await authMeService(authHeader.slice("Bearer ".length));
 
-  try {
-    const user = await authMeService(token);
-
-    return res.status(200).json({
-      success: true,
-      user,
-    });
-
-  } catch (error) {
-
-    res.clearCookie("sid", {
-      httpOnly: true,
-      signed: true,
-      sameSite: "none",
-      secure: true,
-    });
-
-    return res.status(401).json({
-      success: false,
-      message: "Unauthorized",
-    });
-  }
+  return res.status(200).json({
+    success: true,
+    user,
+  });
 });
 
 // logout 
 export const logout = asyncHandler(async (req, res: Response) => {
-  const token = req.signedCookies?.sid;
-  if (!token) {
-    return res.status(401).json({ success: false, message: "No session found" });
+  const refreshToken = req.signedCookies?.rid;
+  const authHeader = req.headers.authorization;
+
+  if (!refreshToken && !authHeader?.startsWith("Bearer ")) {
+    throw new AppError("No active session found", 401);
   }
 
-  try {
-    await logoutService(token); 
-
-    res.clearCookie("sid", {
-      httpOnly: true,
-      signed: true,
-      sameSite: "none",
-      // secure: process.env.NODE_ENV === "production",
-      secure: true,
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: "Logged out successfully",
-    });
-  } catch (error) {
-    console.error("Logout error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Logout failed",
-    });
+  if (refreshToken) {
+    await logoutService(refreshToken, true);
+  } else if (authHeader) {
+    await logoutService(authHeader.slice("Bearer ".length));
   }
+
+  res.clearCookie("rid", refreshCookieOptions);
+
+  return res.status(200).json({
+    success: true,
+    message: "Logged out successfully",
+  });
 });
 
 
@@ -135,4 +123,31 @@ export const CreateNewUser = asyncHandler(async(req, res: Response) => {
     message: "Registration successful",
     data: result,
   });
-})
+});
+
+export const requestEmailVerification = asyncHandler(
+  async (req: Request, res: Response) => {
+    if (!req.user?._id) {
+      throw new AppError("Unauthorized", 401);
+    }
+
+    const result = await requestEmailVerificationService(req.user._id.toString());
+
+    res.status(200).json({
+      success: true,
+      ...result,
+    });
+  },
+);
+
+export const confirmEmailVerification = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { userId, token } = req.body;
+    const result = await confirmEmailVerificationService(userId, token);
+
+    res.status(200).json({
+      success: true,
+      ...result,
+    });
+  },
+);

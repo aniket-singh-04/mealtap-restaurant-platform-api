@@ -9,6 +9,13 @@ const RestaurantSchema = new Schema<IRestaurant>(
       trim: true,
       index: true,
     },
+    slug: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
+      index: true,
+    },
 
     legalName: {
       type: String,
@@ -34,6 +41,29 @@ const RestaurantSchema = new Schema<IRestaurant>(
       trim: true,
     },
 
+    ownerUserIds: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "User",
+        index: true,
+      },
+    ],
+
+    settings: {
+      taxRateBps: {
+        type: Number,
+        default: 500,
+      },
+      currency: {
+        type: String,
+        default: "INR",
+      },
+      orderCancellationWindowSec: {
+        type: Number,
+        default: 300,
+      },
+    },
+
     isActive: {
       type: Boolean,
       default: true,
@@ -51,6 +81,8 @@ const RestaurantSchema = new Schema<IRestaurant>(
     versionKey: false,
   }
 );
+
+RestaurantSchema.index({ ownerUserIds: 1, isActive: 1 });
 
 /**
  * Model Export

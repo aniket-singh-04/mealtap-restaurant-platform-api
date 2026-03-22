@@ -2,18 +2,38 @@ import { Router } from "express";
 import {
   createPayment,
   confirmPayment,
+  failPayment,
+  listOrderPayments,
+  razorpayWebhook,
   refundPayment,
 } from "../controllers/payment.controller";
+import { protect } from "../middlewares/auth.middleware";
+import { authorize } from "../middlewares/authorize";
+import { UserRole } from "../types/userType";
 
 const router = Router();
 
-// POST /payments
-router.post("/", createPayment);
+router.post("/webhooks/razorpay", razorpayWebhook);
 
-// PATCH /payments/:paymentId/confirm
-router.patch("/:paymentId/confirm", confirmPayment);
+router.get(
+  "/orders/:orderId",
+  protect,
+  listOrderPayments,
+);
 
-// PATCH /payments/:paymentId/refund
-router.patch("/:paymentId/refund", refundPayment);
+router.post(
+  "/orders/:orderId",
+  protect,
+  createPayment,
+);
+
+router.patch("/:paymentId/confirm", protect, confirmPayment);
+router.patch("/:paymentId/fail", protect, failPayment);
+router.patch(
+  "/:paymentId/refund",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  refundPayment,
+);
 
 export default router;

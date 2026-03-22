@@ -1,11 +1,18 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler";
 import {
-  createOrderService, modifyOrderService, cancelOrderService, deleteOrderService, advanceOrderStatusService, completePaymentService,
-} from "../services/order.service";
+  advanceOrderStatusService,
+  cancelOrderService,
+  confirmCashOrderService,
+  createOrderService,
+  getOrderByIdService,
+  listBranchOrdersService,
+  modifyOrderService,
+} from "../services/order-core.service";
+import { OrderStatus } from "../types/orderTypes";
 
 export const createOrder = asyncHandler(async (req: Request, res: Response) => {
-  const order = await createOrderService(req.body);
+  const order = await createOrderService(req.user, req.body);
 
   res.status(201).json({
     success: true,
@@ -16,7 +23,7 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
 
 export const modifyOrder = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
-    const order = await modifyOrderService(req.params.orderId, req.body);
+    const order = await modifyOrderService(req.user, req.params.orderId, req.body);
 
     res.status(200).json({
       success: true,
@@ -28,7 +35,7 @@ export const modifyOrder = asyncHandler(
 
 export const cancelOrder = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
-    await cancelOrderService(req.params.orderId);
+    await cancelOrderService(req.user, req.params.orderId, req.body?.reason);
 
     res.status(200).json({
       success: true,
@@ -37,20 +44,14 @@ export const cancelOrder = asyncHandler(
   }
 );
 
-export const deleteOrder = asyncHandler(
-  async (req: Request<{ orderId: string }>, res: Response) => {
-    await deleteOrderService(req.params.orderId);
-
-    res.status(200).json({
-      success: true,
-      message: "Order deleted",
-    });
-  }
-);
-
 export const advanceOrderStatus = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
-    await advanceOrderStatusService(req.params.orderId, req.body.nextState);
+    await advanceOrderStatusService(
+      req.user,
+      req.params.orderId,
+      req.body.nextState as OrderStatus,
+      req.body.reason,
+    );
 
     res.status(200).json({
       success: true,
@@ -59,13 +60,37 @@ export const advanceOrderStatus = asyncHandler(
   }
 );
 
-export const completePayment = asyncHandler(
+export const getOrderById = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
-    await completePaymentService(req.params.orderId);
+    const order = await getOrderByIdService(req.user, req.params.orderId);
 
     res.status(200).json({
       success: true,
-      message: "Payment completed",
+      data: order,
     });
-  }
+  },
+);
+
+export const getBranchOrders = asyncHandler(
+  async (req: Request<{ branchId: string }>, res: Response) => {
+    const orders = await listBranchOrdersService(req.user, req.params.branchId, req.query.status as string | undefined);
+
+    res.status(200).json({
+      success: true,
+      count: orders.length,
+      data: orders,
+    });
+  },
+);
+
+export const confirmCash = asyncHandler(
+  async (req: Request<{ orderId: string }>, res: Response) => {
+    const order = await confirmCashOrderService(req.user, req.params.orderId);
+
+    res.status(200).json({
+      success: true,
+      message: "Cash confirmed",
+      data: order,
+    });
+  },
 );

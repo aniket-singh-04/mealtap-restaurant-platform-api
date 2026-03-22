@@ -2,6 +2,7 @@
  * AddOn Interface
  */
 export interface MenuAddOn {
+  code?: string;
   name: string;
   price: number;
   isAvailable: boolean;
@@ -19,7 +20,10 @@ export interface MenuRating {
  * Image Interface
  */
 export interface MenuImage {
-  url: string;
+  url?: string;
+  s3Key?: string;
+  mimeType?: string;
+  sizeBytes?: number;
   altText?: string;
   isPrimary?: boolean;
   displayOrder?: number;
@@ -35,6 +39,7 @@ export interface MenuType {
   name: string;
   description?: string;
   price: number;
+  priceMinor?: number;
 
   addOns?: MenuAddOn[];
 

@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler";
 import {
+  createMenuUploadUrlService,
   viewMenuService,
   createMenuService,
   updateMenuService,
@@ -22,6 +23,20 @@ export const menuView = asyncHandler(
       ...(resolvedRestaurantId ? { restaurantId: resolvedRestaurantId } : {}),
       ...(branchId ? { branchId } : {}),
       accessibleBranchIds: req.user?.branchIds ?? [],
+    });
+
+    res.status(200).json({
+      success: true,
+      count: menuList.length,
+      data: menuList,
+    });
+  }
+);
+
+export const getMenuByBranch = asyncHandler(
+  async (req: Request<{ branchId: string }>, res: Response) => {
+    const menuList = await viewMenuService({
+      branchId: req.params.branchId,
     });
 
     res.status(200).json({
@@ -73,4 +88,18 @@ export const updateMenu = asyncHandler(
       data: menu,
     });
   }
+);
+
+export const createMenuUploadUrl = asyncHandler(
+  async (
+    req: Request<{}, {}, { restaurantId: string; branchId: string; fileName: string; contentType: string }>,
+    res: Response,
+  ) => {
+    const data = await createMenuUploadUrlService(req.body);
+
+    res.status(200).json({
+      success: true,
+      data,
+    });
+  },
 );

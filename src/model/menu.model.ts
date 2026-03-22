@@ -54,10 +54,18 @@ const RatingSchema = new Schema(
  */
 const ImageSchema = new Schema(
   {
-    url: {
+    s3Key: {
       type: String,
       required: true,
       trim: true,
+    },
+    mimeType: {
+      type: String,
+      trim: true,
+    },
+    sizeBytes: {
+      type: Number,
+      min: 0,
     },
     altText: {
       type: String,

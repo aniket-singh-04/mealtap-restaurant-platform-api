@@ -107,8 +107,6 @@ export const getBranchByIdService = async (branchId: string) => {
     if (!Types.ObjectId.isValid(branchId)) {
         throw new AppError("Invalid branchId", 400);
     }
-    console.log(branchId)
-
     const branch = await BranchModel.findById(branchId).lean();
     if (!branch) {
         throw new AppError("Branch not found", 404);

@@ -1,8 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { AppError } from "../utils/AppError";
-import { UserRole } from "../types/userType";
-
-
+import { ROLE_LEVEL, UserRole } from "../types/userType";
 
 export const authorize =
   (...roles: UserRole[]) =>
@@ -10,7 +8,11 @@ export const authorize =
     if (!req.user) {
       throw new AppError("Unauthorized", 401);
     }
-    if (!roles.includes(req.user.role)) {
+
+    const currentLevel = ROLE_LEVEL[req.user.role];
+    const allowed = roles.some((role) => currentLevel >= ROLE_LEVEL[role]);
+
+    if (!allowed) {
       throw new AppError("Forbidden", 403);
     }
 

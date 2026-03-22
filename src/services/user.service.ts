@@ -126,18 +126,7 @@ const normalizeBranchIds = async (
   return objectIds;
 };
 
-const mapManagedUser = (user: {
-  _id: Types.ObjectId;
-  name: string;
-  email: string;
-  phone?: string;
-  role: UserRole;
-  restroId?: Types.ObjectId;
-  branchIds?: Types.ObjectId[] | null;
-  isActive?: boolean;
-  createdAt: Date;
-  updatedAt: Date;
-}): ManagedUserResponse => {
+const mapManagedUser = (user: any): ManagedUserResponse => {
   if (!isManagedRole(user.role)) {
     throw new AppError("Unsupported user role for account management", 400);
   }
@@ -149,7 +138,7 @@ const mapManagedUser = (user: {
     phone: user.phone ?? "",
     role: user.role,
     restroId: user.restroId?.toString() ?? null,
-    branchIds: (user.branchIds ?? []).map((branchId) => branchId.toString()),
+    branchIds: (user.branchIds ?? []).map((branchId: Types.ObjectId) => branchId.toString()),
     isActive: user.isActive ?? true,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
@@ -200,7 +189,7 @@ export const syncBranchAssignmentsForRestaurant = async (restaurantId: string) =
           ownerId: user._id,
           name: user.name,
           email: user.email,
-          phone: user.phone,
+          ...(user.phone ? { phone: user.phone } : {}),
         });
         continue;
       }

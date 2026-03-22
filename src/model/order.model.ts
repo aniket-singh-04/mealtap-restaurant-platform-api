@@ -1,7 +1,9 @@
 import {
   IOrder,
+  OrderSource,
   OrderStatus,
   OrderType,
+  PaymentCollectionMode,
   PaymentStatus,
 } from "../types/orderTypes";
 import { model, Schema } from "mongoose";
@@ -12,7 +14,7 @@ import { model, Schema } from "mongoose";
 
 const AddonSnapshotSchema = new Schema(
   {
-    // addonId: { type: Schema.Types.ObjectId, required: true },
+    code: { type: String },
     nameSnapshot: { type: String, required: true },
     priceDeltaSnapshot: { type: Number, required: true },
   },
@@ -26,6 +28,7 @@ const OrderItemSchema = new Schema(
     priceSnapshot: { type: Number, required: true },
     addonsSnapshot: { type: [AddonSnapshotSchema], default: [] },
     quantity: { type: Number, required: true, min: 1 },
+    lineTotalSnapshot: { type: Number, required: false },
   },
   { _id: false }
 );
@@ -50,15 +53,58 @@ const StatusHistorySchema = new Schema(
     },
     actor: {
       type: String,
-      enum: ["admin", "customer", "system"], //  enum: ["customer", "admin", "staff"],
+      enum: ["admin", "customer", "system", "staff"],
       required: true,
+    },
+    actorId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
     },
     timestamp: {
       type: Date,
       required: true,
     },
+    reason: {
+      type: String,
+      trim: true,
+    },
   },
   { _id: false }
+);
+
+const PaymentSnapshotSchema = new Schema(
+  {
+    mode: {
+      type: String,
+      enum: Object.values(PaymentCollectionMode),
+      required: true,
+    },
+    advanceRequired: {
+      type: Number,
+      required: true,
+    },
+    advanceReceived: {
+      type: Number,
+      default: 0,
+    },
+    remainingDue: {
+      type: Number,
+      required: true,
+    },
+    settlementStatus: {
+      type: String,
+      enum: Object.values(PaymentStatus),
+      required: true,
+    },
+    cashConfirmedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+    },
+    cashConfirmedAt: {
+      type: Date,
+    },
+  },
+  { _id: false },
 );
 
 /* ==============================
@@ -96,6 +142,13 @@ const OrderSchema = new Schema<IOrder>(
       required: true,
     },
 
+    orderSource: {
+      type: String,
+      enum: Object.values(OrderSource),
+      default: OrderSource.QR_DINE_IN,
+      required: true,
+    },
+
     itemsSnapshot: {
       type: [OrderItemSchema],
       required: true,
@@ -104,7 +157,7 @@ const OrderSchema = new Schema<IOrder>(
     OrderStatus: {
       type: String,
       enum: Object.values(OrderStatus),
-      default: OrderStatus.CREATED,
+      default: OrderStatus.PENDING_VALIDATION,
       index: true,
     },
 
@@ -122,6 +175,21 @@ const OrderSchema = new Schema<IOrder>(
     paymentId: {
       type: Schema.Types.ObjectId,
       index: true,
+    },
+
+    paymentSnapshot: {
+      type: PaymentSnapshotSchema,
+      required: true,
+    },
+
+    stateVersion: {
+      type: Number,
+      default: 1,
+    },
+
+    notes: {
+      type: String,
+      trim: true,
     },
 
     statusHistory: {

@@ -29,6 +29,11 @@ const BranchSchema = new Schema<IBranch>(
       required: true,
       ref: "Restaurant",
     },
+    code: {
+      type: String,
+      trim: true,
+      index: true,
+    },
     name: {
       type: String,
       required: true,
@@ -45,8 +50,36 @@ const BranchSchema = new Schema<IBranch>(
       required: true,
       trim: true,
     },
+    timezone: {
+      type: String,
+      default: "Asia/Kolkata",
+    },
     branchOwner: BranchOwnerSchema,
     branchStaffId: [StaffIdSchema],
+    ownerUserIds: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "User",
+        index: true,
+      },
+    ],
+    staffUserIds: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "User",
+        index: true,
+      },
+    ],
+    paymentConfig: {
+      acceptCash: {
+        type: Boolean,
+        default: true,
+      },
+      advancePercentBps: {
+        type: Number,
+        default: 5000,
+      },
+    },
     
     // geoLocation: {
     //   type: { type: String, enum: ["Point"], required: true },
@@ -67,6 +100,9 @@ const BranchSchema = new Schema<IBranch>(
     versionKey: false,
   }
 );
+
+BranchSchema.index({ restaurantId: 1, code: 1 }, { unique: true, sparse: true });
+BranchSchema.index({ restaurantId: 1, status: 1 });
 
 /**
  * GEO INDEX (MANDATORY FOR LOCATION SEARCH)

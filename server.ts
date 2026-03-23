@@ -111,9 +111,9 @@ io.on("connection", (socket) => {
 const API_V1 = "/api/v1";
 
 app.use(`${API_V1}/auth`, authRoutes);
-app.use(`${API_V1}/users`, checkAuth, userRoutes);
-app.use(`${API_V1}/restaurants`, checkAuth, restaurantRoutes);
-app.use(`${API_V1}/branches`, checkAuth, branchRoutes);
+app.use(`${API_V1}/users`, userRoutes);
+app.use(`${API_V1}/restaurants`, restaurantRoutes);
+app.use(`${API_V1}/branches`, branchRoutes);
 app.use(`${API_V1}/menu`, menuRoutes);
 app.use(`${API_V1}/orders`, orderRoutes);
 app.use(`${API_V1}/payments`, paymentRoutes);

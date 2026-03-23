@@ -255,7 +255,10 @@ export const loginService = async (
     throw new AppError("Email or phone is required", 400);
   }
 
-  const user = await UserModel.findOne(query).select("+password");
+  const user = await UserModel.findOne(query).select("+password").populate({
+    path: "branchIds",
+    select: "name _id",
+  });
   if (!user) {
     throw new AppError("Invalid credentials", 401);
   }

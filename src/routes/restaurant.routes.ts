@@ -15,13 +15,13 @@ import {
 import { protect } from "../middlewares/auth.middleware";
 import { authorize } from "../middlewares/authorize";
 import { UserRole } from "../types/userType";
-import checkAuth from "../middlewares/auth";
+
 
 const router = Router();
 
 router.post(
   "/create-restaurant",
-  checkAuth,
+  protect,
   authorize(UserRole.RESTRO_OWNER),
   validate(createRestaurantSchema),
   createRestaurant
@@ -30,11 +30,11 @@ router.post(
 router.get("/", protect, authorize(UserRole.ADMIN), getAllRestaurants);
 
 // router.get("/:restaurantId", protect ,authorize(UserRole.ADMIN), getRestaurantById);
-router.get("/:restaurantId", checkAuth ,authorize(UserRole.ADMIN , UserRole.RESTRO_OWNER), getRestaurantById);
+router.get("/:restaurantId", protect, authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER), getRestaurantById);
 
 router.put(
   "/:restaurantId",
-  checkAuth,
+  protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(updateRestaurantSchema),
   updateRestaurant

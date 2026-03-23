@@ -18,24 +18,25 @@ import {
   menuIdSchema,
 } from "../validators/menu.validator";
 import { authorize } from "../middlewares/authorize";
-import checkAuth from "../middlewares/auth";
+// import checkAuth from "../middlewares/auth";
 import { UserRole } from "../types/userType";
+import { protect } from "../middlewares/auth.middleware";
 
 const router = Router();
 
 /* =====================
    VIEW MENU (PUBLIC)
 ===================== */
-router.get("/", validate(viewMenuSchema), menuView);
+router.get("/", protect, validate(viewMenuSchema), menuView);
 router.get("/branch/:branchId", validate(menuBranchIdSchema), getMenuByBranch);
-router.get("/:menuId", validate(menuIdSchema), getMenuById);
+router.get("/:menuId",protect, validate(menuIdSchema), getMenuById);
 
 /* =====================
    CREATE MENU (PROTECTED)
 ===================== */
 router.post(
   "/",
-  checkAuth,
+  protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
   validate(createMenuSchema),
   menuCreate
@@ -43,7 +44,7 @@ router.post(
 
 router.post(
   "/uploads/presign",
-  checkAuth,
+  protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
   validate(createMenuUploadUrlSchema),
   createMenuUploadUrl,
@@ -52,7 +53,7 @@ router.post(
 // Update menu
 router.patch(
   "/:menuId",
-  checkAuth,
+  protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
   validate(updateMenuSchema),
   updateMenu
@@ -60,7 +61,7 @@ router.patch(
 
 router.delete(
   "/:menuId",
-  checkAuth,
+  protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
   validate(menuIdSchema),
   deleteMenu,

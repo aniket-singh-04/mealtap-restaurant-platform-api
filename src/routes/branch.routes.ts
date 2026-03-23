@@ -14,12 +14,14 @@ import {
   getBranchesByRestaurantSchema,
   updateBranchSchema,
 } from "../validators/branch.validator";
+import { protect } from "../middlewares/auth.middleware";
 
 const router = Router();
 
 // POST /branches
 router.post(
   "/create-branch",
+  protect,
   authorize(UserRole.RESTRO_OWNER),
   validate(createBranchSchema),
   createBranch,
@@ -28,6 +30,7 @@ router.post(
 // GET /branches/restaurant/:restaurantId
 router.get(
   "/restaurant/:restaurantId",
+  protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(getBranchesByRestaurantSchema),
   getBranchesByRestaurant,
@@ -36,6 +39,7 @@ router.get(
 // GET /branches/:branchId
 router.get(
   "/:branchId",
+  protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(getBranchByIdSchema),
   getBranchById,
@@ -43,6 +47,7 @@ router.get(
 
 router.put(
   "/:branchId",
+  protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(updateBranchSchema),
   updateBranchById,

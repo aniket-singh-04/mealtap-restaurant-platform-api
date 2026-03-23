@@ -11,13 +11,15 @@ import {
   updateManagedUserSchema,
   updateOwnAccountSchema,
 } from "../validators/user.validator";
+import { protect } from "../middlewares/auth.middleware";
 
 const router = Router();
 
-router.get("/", authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER), getUsersByRestaurant);
-router.patch("/me", validate(updateOwnAccountSchema), updateOwnAccount);
+router.get("/", protect, authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER), getUsersByRestaurant);
+router.patch("/me", protect, validate(updateOwnAccountSchema), updateOwnAccount);
 router.put(
   "/:userId",
+  protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(updateManagedUserSchema),
   updateUserById,

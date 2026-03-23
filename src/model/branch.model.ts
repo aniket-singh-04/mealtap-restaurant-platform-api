@@ -94,6 +94,10 @@ const BranchSchema = new Schema<IBranch>(
       open: { type: String, required: true }, // "HH:mm"
       close: { type: String, required: true }, // "HH:mm"
     },
+    tableCount:{
+      type : Number,
+      default: 1
+    }
   },
   {
     timestamps: true,

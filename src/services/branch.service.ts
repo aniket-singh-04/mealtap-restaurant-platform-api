@@ -18,6 +18,7 @@ export interface UpdateBranchPayload {
   };
   branchOwnerId?: string | null;
   staffIds?: string[];
+  tableCount?: number;
 }
 
 const toObjectId = (value: string, label: string) => {
@@ -53,7 +54,8 @@ export const createBranchService = async (req: Request, payload: IBranch) => {
         city,
         // geoLocation,
         openingHours,
-        status
+        status,
+        tableCount
     } = payload;
 
     const userRestroId = req.user?.restroId;
@@ -85,6 +87,7 @@ export const createBranchService = async (req: Request, payload: IBranch) => {
         // geoLocation,
         openingHours,
         status,
+        tableCount: tableCount ?? 1
     };
 
     
@@ -157,6 +160,7 @@ export const updateBranchService = async (
     if (data.address !== undefined) branch.address = data.address.trim();
     if (data.city !== undefined) branch.city = data.city.trim();
     if (data.status !== undefined) branch.status = data.status;
+    if (data.tableCount !== undefined) branch.tableCount = data.tableCount;
     if (data.openingHours !== undefined) {
         branch.openingHours = {
             open: data.openingHours.open,

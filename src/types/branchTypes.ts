@@ -34,6 +34,7 @@ export interface IBranch {
     open: string;
     close: string;
   };
+  tableCount: number;
   createdAt?: Date;
   updatedAt?: Date;
 }

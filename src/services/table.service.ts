@@ -1,23 +1,42 @@
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { Types } from "mongoose";
+import { ENV } from "../config/env";
 import { BranchModel } from "../model/branch.model";
 import { MenuModel } from "../model/menu.model";
 import { RestaurantModel } from "../model/restaurant.model";
 import { TableModel, TableStatus } from "../model/table.model";
-import { AppError } from "../utils/AppError";
-import { generateOpaqueToken, sha256 } from "../utils/security";
-import { ENV } from "../config/env";
 import { UserRole } from "../types/userType";
+import { AppError } from "../utils/AppError";
+
+type CreateTablePayload = {
+  tableNumber: string;
+  capacity?: number;
+  status?: TableStatus;
+};
+
+type UpdateTablePayload = {
+  tableNumber?: string;
+  capacity?: number;
+  status?: TableStatus;
+};
 
 const toObjectId = (value: string, fieldName: string) => {
   if (!Types.ObjectId.isValid(value)) {
     throw new AppError(`Invalid ${fieldName}`, 400);
   }
+
   return new Types.ObjectId(value);
 };
 
-const assertBranchScope = async (actor: Express.AuthUser | undefined, branchId: string) => {
-  if (!actor) {
+const buildQrUrl = (publicQrId: string) =>
+  `${ENV.APP_BASE_URL.replace(/\/+$/, "")}/qr/${publicQrId}`;
+
+const assertTableAccess = (
+  actor: Express.AuthUser | undefined,
+  restaurantId: string,
+  branchId: string,
+) => {
+  if (!actor?._id) {
     throw new AppError("Unauthorized", 401);
   }
 
@@ -25,114 +44,270 @@ const assertBranchScope = async (actor: Express.AuthUser | undefined, branchId: 
     return;
   }
 
-  if ((actor.branchIds ?? []).some((id) => id.toString() === branchId)) {
+  if (
+    actor.role === UserRole.RESTRO_OWNER &&
+    actor.restroId?.toString() === restaurantId
+  ) {
+    return;
+  }
+
+  if (
+    [UserRole.BRANCH_OWNER, UserRole.STAFF].includes(actor.role) &&
+    (actor.branchIds ?? []).some((id) => id.toString() === branchId)
+  ) {
     return;
   }
 
   throw new AppError("Forbidden", 403);
 };
 
+const syncBranchTableCount = async (branchId: Types.ObjectId | string) => {
+  const normalizedBranchId =
+    typeof branchId === "string" ? toObjectId(branchId, "branchId") : branchId;
+
+  const tableCount = await TableModel.countDocuments({ branchId: normalizedBranchId });
+
+  await BranchModel.findByIdAndUpdate(normalizedBranchId, {
+    $set: { tableCount },
+  });
+};
+
+const serializeTable = (
+  table: {
+    _id: Types.ObjectId;
+    restaurantId: Types.ObjectId;
+    branchId: Types.ObjectId;
+    tableNumber: string;
+    capacity: number;
+    status: string;
+    publicQrId: string;
+    createdAt?: Date;
+    updatedAt?: Date;
+  },
+  branch?: {
+    name?: string;
+  } | null,
+) => ({
+  id: table._id.toString(),
+  restaurantId: table.restaurantId.toString(),
+  branchId: table.branchId.toString(),
+  branchName: branch?.name,
+  tableNumber: table.tableNumber,
+  capacity: table.capacity,
+  status: table.status,
+  publicQrId: table.publicQrId,
+  qrUrl: buildQrUrl(table.publicQrId),
+  createdAt: table.createdAt?.toISOString(),
+  updatedAt: table.updatedAt?.toISOString(),
+});
+
 export const createTableService = async (
   actor: Express.AuthUser | undefined,
   branchId: string,
-  payload: { tableNumber: string; capacity?: number },
+  payload: CreateTablePayload,
 ) => {
-  await assertBranchScope(actor, branchId);
+  const branch = await BranchModel.findById(toObjectId(branchId, "branchId")).lean();
 
-  const branch = await BranchModel.findById(branchId).lean();
   if (!branch) {
     throw new AppError("Branch not found", 404);
   }
 
+  assertTableAccess(
+    actor,
+    branch.restaurantId.toString(),
+    branch._id.toString(),
+  );
+
   const publicQrId = randomUUID();
-  const rawQrToken = generateOpaqueToken(16);
+
   const table = await TableModel.create({
     restaurantId: branch.restaurantId,
     branchId: branch._id,
     tableNumber: payload.tableNumber.trim(),
     capacity: payload.capacity ?? 2,
     publicQrId,
-    qrTokenHash: sha256(rawQrToken),
+    qrTokenHash: createHash("sha256").update(publicQrId).digest("hex"),
+    status: payload.status ?? TableStatus.ACTIVE,
   });
 
-  return {
-    table,
-    qr: {
-      publicQrId,
-      token: rawQrToken,
-      entryUrl: `${ENV.APP_BASE_URL}/?qr=${publicQrId}`,
+  await syncBranchTableCount(branch._id);
+
+  return serializeTable(
+    {
+      _id: table._id,
+      restaurantId: table.restaurantId,
+      branchId: table.branchId,
+      tableNumber: table.tableNumber,
+      capacity: table.capacity,
+      status: table.status,
+      publicQrId: table.publicQrId,
+      createdAt: table.createdAt,
+      updatedAt: table.updatedAt,
     },
-  };
+    branch,
+  );
 };
 
-export const getTableByIdService = async (
+export const getTablesByBranchService = async (
   actor: Express.AuthUser | undefined,
-  tableId: string,
+  branchId: string,
 ) => {
-  const table = await TableModel.findById(toObjectId(tableId, "tableId")).lean();
-  if (!table) {
-    throw new AppError("Table not found", 404);
+  const branch = await BranchModel.findById(toObjectId(branchId, "branchId")).lean();
+
+  if (!branch) {
+    throw new AppError("Branch not found", 404);
   }
 
-  await assertBranchScope(actor, table.branchId.toString());
-  return table;
+  assertTableAccess(
+    actor,
+    branch.restaurantId.toString(),
+    branch._id.toString(),
+  );
+
+  const tables = await TableModel.find({ branchId: branch._id })
+    .sort({ tableNumber: 1, createdAt: -1 })
+    .lean();
+
+  return tables.map((table) => serializeTable(table, branch));
 };
 
-export const updateTableStatusService = async (
+export const updateTableService = async (
   actor: Express.AuthUser | undefined,
   tableId: string,
-  status: TableStatus,
+  payload: UpdateTablePayload,
 ) => {
   const table = await TableModel.findById(toObjectId(tableId, "tableId"));
+
   if (!table) {
     throw new AppError("Table not found", 404);
   }
 
-  await assertBranchScope(actor, table.branchId.toString());
-  table.status = status;
+  assertTableAccess(
+    actor,
+    table.restaurantId.toString(),
+    table.branchId.toString(),
+  );
+
+  if (payload.tableNumber !== undefined) {
+    table.tableNumber = payload.tableNumber.trim();
+  }
+  if (payload.capacity !== undefined) {
+    table.capacity = payload.capacity;
+  }
+  if (payload.status !== undefined) {
+    table.status = payload.status;
+  }
+
   await table.save();
-  return table;
+
+  const branch = await BranchModel.findById(table.branchId).lean();
+
+  return serializeTable(
+    {
+      _id: table._id,
+      restaurantId: table.restaurantId,
+      branchId: table.branchId,
+      tableNumber: table.tableNumber,
+      capacity: table.capacity,
+      status: table.status,
+      publicQrId: table.publicQrId,
+      createdAt: table.createdAt,
+      updatedAt: table.updatedAt,
+    },
+    branch,
+  );
+};
+
+export const deleteTableService = async (
+  actor: Express.AuthUser | undefined,
+  tableId: string,
+) => {
+  const table = await TableModel.findById(toObjectId(tableId, "tableId"));
+
+  if (!table) {
+    throw new AppError("Table not found", 404);
+  }
+
+  assertTableAccess(
+    actor,
+    table.restaurantId.toString(),
+    table.branchId.toString(),
+  );
+
+  const deletedTable = serializeTable({
+    _id: table._id,
+    restaurantId: table.restaurantId,
+    branchId: table.branchId,
+    tableNumber: table.tableNumber,
+    capacity: table.capacity,
+    status: table.status,
+    publicQrId: table.publicQrId,
+    createdAt: table.createdAt,
+    updatedAt: table.updatedAt,
+  });
+
+  await table.deleteOne();
+  await syncBranchTableCount(table.branchId);
+
+  return deletedTable;
 };
 
 export const getQrContextService = async (publicQrId: string) => {
-  const table = await TableModel.findOne({
-    publicQrId,
-    status: TableStatus.ACTIVE,
-  }).lean();
+  const table = await TableModel.findOne({ publicQrId }).lean();
 
   if (!table) {
-    throw new AppError("QR context not found", 404);
+    throw new AppError("QR code not found.", 404);
   }
 
-  const [branch, restaurant, latestMenu] = await Promise.all([
+  if (table.status !== TableStatus.ACTIVE) {
+    throw new AppError("This table QR is no longer active.", 410);
+  }
+
+  const [branch, restaurant, menus] = await Promise.all([
     BranchModel.findById(table.branchId).lean(),
     RestaurantModel.findById(table.restaurantId).lean(),
-    MenuModel.findOne({ branchId: table.branchId, isDeleted: false })
-      .sort({ menuVersion: -1 })
+    MenuModel.find({
+      branchId: table.branchId,
+      isDeleted: false,
+    })
+      .select("menuVersion")
       .lean(),
   ]);
 
-  if (!branch || !restaurant) {
-    throw new AppError("QR context is invalid", 404);
+  if (!branch) {
+    throw new AppError("Branch not found.", 404);
   }
 
+  if (!restaurant || !restaurant.isActive) {
+    throw new AppError("Restaurant not available.", 404);
+  }
+
+  const menuVersion = menus.reduce((latestVersion, menu) => {
+    const nextVersion =
+      typeof menu.menuVersion === "number" ? menu.menuVersion : 0;
+    return Math.max(latestVersion, nextVersion);
+  }, 0);
+
   return {
+    publicQrId: table.publicQrId,
+    scanUrl: buildQrUrl(table.publicQrId),
     restaurant: {
       id: restaurant._id.toString(),
       name: restaurant.name,
-      slug: restaurant.slug ?? "",
+      slug: restaurant.slug,
     },
     branch: {
       id: branch._id.toString(),
       name: branch.name,
-      status: branch.status,
       city: branch.city,
+      status: branch.status,
     },
     table: {
       id: table._id.toString(),
       tableNumber: table.tableNumber,
       capacity: table.capacity,
+      status: table.status,
     },
-    menuVersion: latestMenu?.menuVersion ?? 1,
+    menuVersion,
   };
 };

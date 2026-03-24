@@ -18,7 +18,6 @@ import {
   menuIdSchema,
 } from "../validators/menu.validator";
 import { authorize } from "../middlewares/authorize";
-// import checkAuth from "../middlewares/auth";
 import { UserRole } from "../types/userType";
 import { protect } from "../middlewares/auth.middleware";
 
@@ -29,7 +28,7 @@ const router = Router();
 ===================== */
 router.get("/", protect, validate(viewMenuSchema), menuView);
 router.get("/branch/:branchId", validate(menuBranchIdSchema), getMenuByBranch);
-router.get("/:menuId",protect, validate(menuIdSchema), getMenuById);
+router.get("/:menuId", validate(menuIdSchema), getMenuById);
 
 /* =====================
    CREATE MENU (PROTECTED)

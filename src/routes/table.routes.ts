@@ -1,44 +1,33 @@
 import { Router } from "express";
 import {
   createTable,
+  deleteTable,
   getQrContext,
-  getTableById,
-  updateTableStatus,
+  getTablesByBranch,
+  updateTable,
 } from "../controllers/table.controller";
-import { protect } from "../middlewares/auth.middleware";
 import { authorize } from "../middlewares/authorize";
-import { UserRole } from "../types/userType";
+import { protect } from "../middlewares/auth.middleware";
 import { validate } from "../middlewares/validate";
+import { UserRole } from "../types/userType";
 import {
   createTableSchema,
+  getTablesByBranchSchema,
   qrContextSchema,
   tableIdParamSchema,
-  updateTableStatusSchema,
+  updateTableSchema,
 } from "../validators/table.validator";
 
 const router = Router();
 
+// PUBLIC QR
 router.get("/public/qr/:publicQrId/context", validate(qrContextSchema), getQrContext);
-router.post(
-  "/branch/:branchId",
-  protect,
-  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
-  validate(createTableSchema),
-  createTable,
-);
-router.get(
-  "/:tableId",
-  protect,
-  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER, UserRole.STAFF),
-  validate(tableIdParamSchema),
-  getTableById,
-);
-router.patch(
-  "/:tableId/status",
-  protect,
-  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
-  validate(updateTableStatusSchema),
-  updateTableStatus,
-);
+
+router.use(protect, authorize(UserRole.STAFF));
+
+router.post("/branch/:branchId", validate(createTableSchema), createTable);
+router.get("/branch/:branchId", validate(getTablesByBranchSchema), getTablesByBranch);
+router.put("/:tableId", validate(updateTableSchema), updateTable);
+router.delete("/:tableId", validate(tableIdParamSchema), deleteTable);
 
 export default router;

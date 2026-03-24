@@ -1,57 +1,68 @@
-import type { Request, Response } from "express";
-import { asyncHandler } from "../utils/asyncHandler";
+import { Request, Response } from "express";
 import {
   createTableService,
+  deleteTableService,
   getQrContextService,
-  getTableByIdService,
-  updateTableStatusService,
+  getTablesByBranchService,
+  updateTableService,
 } from "../services/table.service";
-import { TableStatus } from "../model/table.model";
+import { asyncHandler } from "../utils/asyncHandler";
 
 export const createTable = asyncHandler(
   async (req: Request<{ branchId: string }>, res: Response) => {
-    const result = await createTableService(req.user, req.params.branchId, req.body);
+  const result = await createTableService(req.user, req.params.branchId, req.body);
 
-    res.status(201).json({
-      success: true,
-      data: result,
-    });
+  res.status(201).json({
+    success: true,
+    message: "Table created successfully",
+    data: result,
+  });
   },
 );
 
-export const getTableById = asyncHandler(
-  async (req: Request<{ tableId: string }>, res: Response) => {
-    const table = await getTableByIdService(req.user, req.params.tableId);
+export const getTablesByBranch = asyncHandler(
+  async (req: Request<{ branchId: string }>, res: Response) => {
+  const data = await getTablesByBranchService(req.user, req.params.branchId);
 
-    res.status(200).json({
-      success: true,
-      data: table,
-    });
+  res.json({
+    success: true,
+    count: data.length,
+    data,
+  });
   },
 );
 
-export const updateTableStatus = asyncHandler(
+export const updateTable = asyncHandler(
   async (req: Request<{ tableId: string }>, res: Response) => {
-    const table = await updateTableStatusService(
-      req.user,
-      req.params.tableId,
-      req.body.status as TableStatus,
-    );
+  const table = await updateTableService(req.user, req.params.tableId, req.body);
 
-    res.status(200).json({
-      success: true,
-      data: table,
-    });
+  res.json({
+    success: true,
+    message: "Table updated successfully",
+    data: table,
+  });
+  },
+);
+
+export const deleteTable = asyncHandler(
+  async (req: Request<{ tableId: string }>, res: Response) => {
+  const table = await deleteTableService(req.user, req.params.tableId);
+
+  res.json({
+    success: true,
+    message: "Table deleted successfully",
+    data: table,
+  });
   },
 );
 
 export const getQrContext = asyncHandler(
   async (req: Request<{ publicQrId: string }>, res: Response) => {
-    const context = await getQrContextService(req.params.publicQrId);
+  const data = await getQrContextService(req.params.publicQrId);
 
-    res.status(200).json({
-      success: true,
-      data: context,
-    });
+  res.json({
+    success: true,
+    data,
+  });
   },
 );

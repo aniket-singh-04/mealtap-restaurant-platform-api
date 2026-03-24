@@ -32,6 +32,32 @@ const REFRESH_ISSUER = `${ENV.APP_NAME}-refresh`;
 
 const getExpiryDate = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
 
+const normalizeJwtError = (
+  error: unknown,
+  messages: {
+    expired: string;
+    invalid: string;
+  },
+) => {
+  if (error instanceof AppError) {
+    return error;
+  }
+
+  if (error instanceof Error) {
+    if (error.name === "TokenExpiredError") {
+      return new AppError(messages.expired, 401);
+    }
+
+    if (error.name === "JsonWebTokenError" || error.name === "NotBeforeError") {
+      return new AppError(messages.invalid, 401);
+    }
+
+    return error;
+  }
+
+  return new AppError(messages.invalid, 401);
+};
+
 const getRequestFingerprint = (req: Request) => ({
   userAgentHash: req.headers["user-agent"] ? sha256(String(req.headers["user-agent"])) : undefined,
   ipHash: req.ip ? sha256(req.ip) : undefined,
@@ -200,15 +226,31 @@ export const generateToken = (payload: { userId: string; sessionId: string }) =>
     role: UserRole.CUSTOMER,
   });
 
-export const verifyAccessToken = (token: string) =>
-  jwt.verify(token, ENV.JWT_ACCESS_SECRET, {
-    issuer: ACCESS_ISSUER,
-  }) as AccessTokenPayload;
+export const verifyAccessToken = (token: string) => {
+  try {
+    return jwt.verify(token, ENV.JWT_ACCESS_SECRET, {
+      issuer: ACCESS_ISSUER,
+    }) as AccessTokenPayload;
+  } catch (error) {
+    throw normalizeJwtError(error, {
+      expired: "Unauthorized",
+      invalid: "Unauthorized",
+    });
+  }
+};
 
-export const verifyRefreshToken = (token: string) =>
-  jwt.verify(token, ENV.JWT_REFRESH_SECRET, {
-    issuer: REFRESH_ISSUER,
-  }) as RefreshTokenPayload;
+export const verifyRefreshToken = (token: string) => {
+  try {
+    return jwt.verify(token, ENV.JWT_REFRESH_SECRET, {
+      issuer: REFRESH_ISSUER,
+    }) as RefreshTokenPayload;
+  } catch (error) {
+    throw normalizeJwtError(error, {
+      expired: "Session expired",
+      invalid: "Session invalidated",
+    });
+  }
+};
 
 export const verifyToken = verifyAccessToken;
 

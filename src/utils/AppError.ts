@@ -1,7 +1,3 @@
-/**
- * Base class for all operational errors.
- * These errors are SAFE to send to client.
- */
 export class AppError extends Error {
   public readonly statusCode: number;
   public readonly isOperational: boolean;
@@ -14,7 +10,6 @@ export class AppError extends Error {
     this.isOperational = true;
     this.details = details;
 
-    // Maintains proper stack trace
     Error.captureStackTrace(this, this.constructor);
   }
 }

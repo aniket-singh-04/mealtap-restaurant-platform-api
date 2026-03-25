@@ -7,6 +7,8 @@ import {
   createOrderService,
   getOrderByIdService,
   listBranchOrdersService,
+  listMyOrdersService,
+  listRestaurantOrdersService,
   modifyOrderService,
 } from "../services/order-core.service";
 import { OrderStatus } from "../types/orderTypes";
@@ -74,6 +76,34 @@ export const getOrderById = asyncHandler(
 export const getBranchOrders = asyncHandler(
   async (req: Request<{ branchId: string }>, res: Response) => {
     const orders = await listBranchOrdersService(req.user, req.params.branchId, req.query.status as string | undefined);
+
+    res.status(200).json({
+      success: true,
+      count: orders.length,
+      data: orders,
+    });
+  },
+);
+
+export const getMyOrders = asyncHandler(
+  async (req: Request, res: Response) => {
+    const orders = await listMyOrdersService(req.user);
+
+    res.status(200).json({
+      success: true,
+      count: orders.length,
+      data: orders,
+    });
+  },
+);
+
+export const getRestaurantOrders = asyncHandler(
+  async (req: Request<{ restaurantId: string }>, res: Response) => {
+    const orders = await listRestaurantOrdersService(
+      req.user,
+      req.params.restaurantId,
+      req.query.status as string | undefined,
+    );
 
     res.status(200).json({
       success: true,

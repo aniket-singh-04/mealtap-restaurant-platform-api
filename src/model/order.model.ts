@@ -5,6 +5,7 @@ import {
   OrderType,
   PaymentCollectionMode,
   PaymentStatus,
+  RefundStatus,
 } from "../types/orderTypes";
 import { model, Schema } from "mongoose";
 
@@ -39,6 +40,7 @@ const TotalsSnapshotSchema = new Schema(
     addonsTotal: { type: Number, required: true },
     tax: { type: Number, required: true },
     discount: { type: Number, required: true },
+    dineInCharge: { type: Number, required: true, default: 0 },
     grandTotal: { type: Number, required: true },
   },
   { _id: false }
@@ -192,6 +194,31 @@ const OrderSchema = new Schema<IOrder>(
       trim: true,
     },
 
+    acceptanceDeadlineAt: {
+      type: Date,
+      index: true,
+    },
+
+    acceptanceExpiredAt: {
+      type: Date,
+    },
+
+    cancelledAt: {
+      type: Date,
+    },
+
+    cancellationReason: {
+      type: String,
+      trim: true,
+    },
+
+    refundStatus: {
+      type: String,
+      enum: Object.values(RefundStatus),
+      default: RefundStatus.NOT_REQUIRED,
+      index: true,
+    },
+
     statusHistory: {
       type: [StatusHistorySchema],
       default: [],
@@ -216,6 +243,8 @@ OrderSchema.index({ branchId: 1, OrderStatus: 1 });
 OrderSchema.index({ userId: 1, createdAt: -1 });
 OrderSchema.index({ createdAt: -1 });
 OrderSchema.index({ completedAt: -1 });
+OrderSchema.index({ restaurantId: 1, createdAt: -1 });
+OrderSchema.index({ OrderStatus: 1, acceptanceDeadlineAt: 1 });
 
 /* ==============================
    MODEL EXPORT

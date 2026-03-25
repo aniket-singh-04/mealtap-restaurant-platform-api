@@ -7,10 +7,13 @@ import {
   createOrder,
   getBranchOrders,
   getOrderById,
+  getMyOrders,
+  getRestaurantOrders,
   modifyOrder,
 } from "../controllers/order.controller";
 import {
   advanceOrderSchema,
+  cancelOrderSchema,
   createOrderSchema,
   modifyOrderSchema,
   orderIdParamSchema,
@@ -22,18 +25,23 @@ import { protect } from "../middlewares/auth.middleware";
 const router = Router();
 
 router.post("/", protect, validate(createOrderSchema), createOrder);
-
-router.get("/:orderId", protect, validate(orderIdParamSchema), getOrderById);
-router.patch("/:orderId", protect, validate(modifyOrderSchema), modifyOrder);
-
-router.post("/:orderId/cancel", protect, validate(orderIdParamSchema), cancelOrder);
-
+router.get("/my", protect, getMyOrders);
+router.get(
+  "/restaurant/:restaurantId",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  getRestaurantOrders,
+);
 router.get(
   "/branch/:branchId",
   protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER, UserRole.STAFF),
   getBranchOrders,
 );
+
+router.get("/:orderId", protect, validate(orderIdParamSchema), getOrderById);
+router.patch("/:orderId", protect, validate(modifyOrderSchema), modifyOrder);
+router.post("/:orderId/cancel", protect, validate(cancelOrderSchema), cancelOrder);
 
 router.patch(
   "/:orderId/state",

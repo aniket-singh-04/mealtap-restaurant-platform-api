@@ -1,5 +1,6 @@
 import { Schema, model } from "mongoose";
 import {
+  PaymentFailureSource,
   PaymentProvider,
   PaymentPurpose,
   PaymentStatus,
@@ -45,11 +46,18 @@ const PaymentAttemptSchema = new Schema(
       type: String,
       index: true,
     },
+    providerOrderId: {
+      type: String,
+      index: true,
+    },
     providerPaymentId: {
       type: String,
       sparse: true,
       unique: true,
       index: true,
+    },
+    providerSignature: {
+      type: String,
     },
     amount: {
       type: Number,
@@ -74,6 +82,17 @@ const PaymentAttemptSchema = new Schema(
       type: Schema.Types.Mixed,
       default: {},
     },
+    providerPayload: {
+      type: Schema.Types.Mixed,
+      default: {},
+    },
+    verifiedAt: {
+      type: Date,
+    },
+    failureSource: {
+      type: String,
+      enum: Object.values(PaymentFailureSource),
+    },
     lastFailureCode: {
       type: String,
     },
@@ -91,6 +110,7 @@ const PaymentAttemptSchema = new Schema(
 );
 
 PaymentAttemptSchema.index({ provider: 1, providerRefId: 1 });
+PaymentAttemptSchema.index({ provider: 1, providerOrderId: 1 });
 PaymentAttemptSchema.index(
   { orderId: 1, purpose: 1, status: 1 },
   {

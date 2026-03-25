@@ -62,6 +62,10 @@ const RestaurantSchema = new Schema<IRestaurant>(
         type: Number,
         default: 300,
       },
+      orderAcceptanceWindowSec: {
+        type: Number,
+        default: 1200,
+      },
     },
 
     isActive: {

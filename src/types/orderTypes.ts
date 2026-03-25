@@ -22,6 +22,7 @@ export enum OrderStatus {
   AWAITING_ADVANCE_PAYMENT = "AWAITING_ADVANCE_PAYMENT",
   AWAITING_CASH_CONFIRMATION = "AWAITING_CASH_CONFIRMATION",
   PLACED = "PLACED",
+  ACCEPTANCE_EXPIRED = "ACCEPTANCE_EXPIRED",
   ACCEPTED = "ACCEPTED",
   PREPARING = "PREPARING",
   READY = "READY",
@@ -36,6 +37,14 @@ export enum PaymentStatus {
   FULLY_SETTLED = "FULLY_SETTLED",
   REFUND_PENDING = "REFUND_PENDING",
   REFUNDED = "REFUNDED",
+}
+
+export enum RefundStatus {
+  NOT_REQUIRED = "NOT_REQUIRED",
+  PENDING = "PENDING",
+  PROCESSING = "PROCESSING",
+  REFUNDED = "REFUNDED",
+  FAILED = "FAILED",
 }
 
 export interface OrderAddonSnapshot {
@@ -58,6 +67,7 @@ export interface OrderTotalsSnapshot {
   addonsTotal: number;
   tax: number;
   discount: number;
+  dineInCharge: number;
   grandTotal: number;
 }
 
@@ -86,6 +96,11 @@ export interface IOrder {
   paymentSnapshot?: OrderPaymentSnapshot;
   stateVersion?: number;
   notes?: string;
+  acceptanceDeadlineAt?: Date;
+  acceptanceExpiredAt?: Date;
+  cancelledAt?: Date;
+  cancellationReason?: string;
+  refundStatus?: RefundStatus;
   statusHistory: {
     state: OrderStatus;
     actor: "customer" | "admin" | "staff" | "system";
@@ -110,7 +125,7 @@ export interface ModifyOrderBody {
 export interface CreateOrderBody extends ModifyOrderBody {
   restaurantId: string;
   branchId: string;
-  tableId: string;
+  tableId?: string;
   orderType: OrderType;
   paymentMode: PaymentCollectionMode;
 }

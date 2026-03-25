@@ -17,6 +17,7 @@ declare global {
       user?: AuthUser;
       requestId?: string;
       csrfToken?: string;
+      rawBody?: string;
     }
     interface Application {
       socketServer?: {

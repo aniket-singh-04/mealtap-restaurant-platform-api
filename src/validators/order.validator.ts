@@ -30,11 +30,19 @@ export const createOrderSchema = z.object({
   body: z.object({
     restaurantId: z.string().min(1, "Restaurant ID is required"),
     branchId: z.string().min(1, "Branch ID is required"),
-    tableId: z.string().min(1, "Table ID is required"),
+    tableId: z.string().min(1, "Table ID is required").optional(),
     orderType: z.enum(orderTypeValues, "Invalid order type"),
     paymentMode: z.enum(paymentModeValues, "Invalid payment mode"),
     notes: z.string().max(500).optional(),
     items: z.array(orderItemSchema).min(1, "At least one order item is required"),
+  }).superRefine((value, ctx) => {
+    if (value.orderType === OrderType.DINE_IN && !value.tableId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tableId"],
+        message: "Table ID is required for dine-in orders",
+      });
+    }
   }),
 });
 
@@ -62,4 +70,13 @@ export const orderIdParamSchema = z.object({
   params: z.object({
     orderId: z.string().min(1, "orderId is required"),
   }),
+});
+
+export const cancelOrderSchema = z.object({
+  params: z.object({
+    orderId: z.string().min(1, "orderId is required"),
+  }),
+  body: z.object({
+    reason: z.string().max(250).optional(),
+  }).optional(),
 });

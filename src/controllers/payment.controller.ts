@@ -1,16 +1,19 @@
 import type { Request, Response } from "express";
-import { asyncHandler } from "../utils/asyncHandler";
 import { PaymentAttemptModel } from "../model/paymentAttempt.model";
+import {
+  PaymentFailureSource,
+  PaymentPurpose,
+} from "../types/paymentTypes";
+import { asyncHandler } from "../utils/asyncHandler";
 import {
   capturePaymentAttemptService,
   capturePaymentAttemptByProviderRefService,
+  handleRazorpayWebhookEventService,
   initiatePaymentService,
   listPaymentsForOrderService,
   markPaymentFailedService,
   refundPaymentService,
-  verifyRazorpayWebhookSignature,
 } from "../services/payment-core.service";
-import { PaymentPurpose } from "../types/paymentTypes";
 
 export const createPayment = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
@@ -42,14 +45,18 @@ export const createPayment = asyncHandler(
 export const confirmPayment = asyncHandler(
   async (req: Request<{ paymentId: string }>, res: Response) => {
     const payment = await capturePaymentAttemptService({
+      actor: req.user,
       paymentAttemptId: req.params.paymentId,
-      providerPaymentId: req.body?.providerPaymentId,
+      providerOrderId: req.body?.razorpay_order_id,
+      providerPaymentId: req.body?.razorpay_payment_id,
+      providerSignature: req.body?.razorpay_signature,
       amount: req.body?.amount,
+      providerPayload: req.body?.providerPayload,
     });
 
     res.status(200).json({
       success: true,
-      message: "Payment confirmed",
+      message: "Payment verified",
       data: payment,
     });
   },
@@ -62,6 +69,7 @@ export const failPayment = asyncHandler(
       code: req.body?.code,
       message: req.body?.message,
       retryable: req.body?.retryable,
+      failureSource: req.body?.failureSource as PaymentFailureSource | undefined,
     });
 
     res.status(200).json({
@@ -74,11 +82,37 @@ export const failPayment = asyncHandler(
 
 export const refundPayment = asyncHandler(
   async (req: Request<{ paymentId: string }>, res: Response) => {
-    const payment = await refundPaymentService(req.params.paymentId);
+    const idempotencyKey =
+      (req.headers["idempotency-key"] as string | undefined) ??
+      req.body?.idempotencyKey;
+
+    if (!idempotencyKey) {
+      return res.status(400).json({
+        success: false,
+        message: "Idempotency-Key is required",
+      });
+    }
+
+    const actorType =
+      req.user?.role === "CUSTOMER"
+        ? "customer"
+        : req.user?.role === "STAFF" || req.user?.role === "BRANCH_OWNER"
+          ? "staff"
+          : req.user?.role
+            ? "admin"
+            : "system";
+
+    const payment = await refundPaymentService({
+      paymentAttemptId: req.params.paymentId,
+      actorType,
+      actorId: req.user?._id,
+      idempotencyKey,
+      reason: req.body?.reason,
+    });
 
     res.status(200).json({
       success: true,
-      message: "Payment refunded",
+      message: "Refund initiated",
       data: payment,
     });
   },
@@ -99,41 +133,17 @@ export const listOrderPayments = asyncHandler(
 export const razorpayWebhook = asyncHandler(
   async (req: Request, res: Response) => {
     const signature = req.headers["x-razorpay-signature"];
-    const rawBody = JSON.stringify(req.body);
+    const rawBody = req.rawBody ?? JSON.stringify(req.body);
 
-    if (!verifyRazorpayWebhookSignature(rawBody, typeof signature === "string" ? signature : undefined)) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid Razorpay signature",
-      });
-    }
-
-    const event = req.body?.event;
-    const paymentEntity = req.body?.payload?.payment?.entity;
-    const orderEntity = req.body?.payload?.order?.entity;
-
-    if (event === "payment.captured" && paymentEntity) {
-      await capturePaymentAttemptByProviderRefService({
-        providerRefId: orderEntity?.id,
-        providerPaymentId: paymentEntity.id,
-        amount: paymentEntity.amount,
-      });
-    }
-
-    if (event === "payment.failed" && paymentEntity) {
-      const matchingAttempt = await PaymentAttemptModel.findOne({
-        providerRefId: paymentEntity.order_id,
-      });
-
-      if (matchingAttempt?._id) {
-        await markPaymentFailedService({
-          paymentAttemptId: matchingAttempt._id.toString(),
-          code: paymentEntity.error_code,
-          message: paymentEntity.error_description,
-          retryable: true,
-        });
-      }
-    }
+    await handleRazorpayWebhookEventService({
+      rawBody,
+      signature: typeof signature === "string" ? signature : undefined,
+      eventId:
+        typeof req.headers["x-razorpay-event-id"] === "string"
+          ? req.headers["x-razorpay-event-id"]
+          : undefined,
+      payload: req.body,
+    });
 
     return res.status(200).json({ success: true });
   },

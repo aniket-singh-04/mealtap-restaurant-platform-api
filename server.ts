@@ -20,8 +20,10 @@ import menuRoutes from "./src/routes/menu.routes";
 import orderRoutes from "./src/routes/order.routes";
 import paymentRoutes from "./src/routes/payment.routes";
 import restaurantRoutes from "./src/routes/restaurant.routes";
+import subscriptionRoutes from "./src/routes/subscription.routes";
 import tableRoutes from "./src/routes/table.routes";
 import userRoutes from "./src/routes/user.routes";
+import { startOrderPaymentJobs } from "./src/services/order-payment-jobs.service";
 import { setSocketServer } from "./src/utils/socket";
 
 type RequestWithRequestId = Request & {
@@ -51,7 +53,14 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json({ limit: "1mb" }));
+app.use(
+  express.json({
+    limit: "1mb",
+    verify: (req, _res, buffer) => {
+      req.rawBody = buffer.toString("utf8");
+    },
+  }),
+);
 app.use(cookieParser(ENV.MY_COOKIE_SECRETE_KEY));
 app.use(mongoSanitize());
 app.use(hpp());
@@ -65,6 +74,7 @@ app.use(
 );
 
 await connectDB();
+startOrderPaymentJobs();
 
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
@@ -117,6 +127,7 @@ app.use(`${API_V1}/branches`, branchRoutes);
 app.use(`${API_V1}/menu`, menuRoutes);
 app.use(`${API_V1}/orders`, orderRoutes);
 app.use(`${API_V1}/payments`, paymentRoutes);
+app.use(`${API_V1}/subscriptions`, subscriptionRoutes);
 app.use(`${API_V1}/tables`, tableRoutes);
 app.use(`${API_V1}/analytics`, analyticsRoutes);
 

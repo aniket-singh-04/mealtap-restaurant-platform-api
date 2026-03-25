@@ -12,6 +12,7 @@ export interface IRestaurant {
     taxRateBps?: number;
     currency?: string;
     orderCancellationWindowSec?: number;
+    orderAcceptanceWindowSec?: number;
   };
   isActive?: boolean;
   isVerified?: boolean;

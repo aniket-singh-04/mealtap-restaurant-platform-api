@@ -23,6 +23,15 @@ export enum PaymentStatus {
   REFUNDED = "REFUNDED",
 }
 
+export enum PaymentFailureSource {
+  CUSTOMER = "CUSTOMER",
+  PROVIDER = "PROVIDER",
+  SIGNATURE_VERIFICATION = "SIGNATURE_VERIFICATION",
+  WEBHOOK = "WEBHOOK",
+  NETWORK = "NETWORK",
+  SYSTEM = "SYSTEM",
+}
+
 export interface IPayment {
   orderId: Types.ObjectId;
   branchId: Types.ObjectId;
@@ -35,8 +44,13 @@ export interface IPayment {
   amount: number;
   currency: string;
   status: PaymentStatus;
+  providerOrderId?: string;
   retries?: number;
   metadata?: Record<string, unknown>;
+  providerSignature?: string;
+  providerPayload?: Record<string, unknown>;
+  verifiedAt?: Date;
+  failureSource?: PaymentFailureSource;
   lastFailureCode?: string;
   lastFailureMessage?: string;
   capturedAt?: Date;

@@ -5,19 +5,32 @@ import { Types } from "mongoose";
 import { ENV } from "../config/env";
 import { OrderModel } from "../model/order.model";
 import { PaymentAttemptModel } from "../model/paymentAttempt.model";
-import { OrderStatus, PaymentCollectionMode, PaymentStatus as OrderPaymentStatus } from "../types/orderTypes";
+import { RefundModel } from "../model/refund.model";
+import { RestaurantModel } from "../model/restaurant.model";
+import { WebhookEventModel } from "../model/webhookEvent.model";
 import {
+  OrderStatus,
+  PaymentCollectionMode,
+  PaymentStatus as OrderPaymentStatus,
+  RefundStatus,
+} from "../types/orderTypes";
+import {
+  PaymentFailureSource,
   PaymentProvider,
   PaymentPurpose,
   PaymentStatus,
 } from "../types/paymentTypes";
 import { AppError } from "../utils/AppError";
+import {
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayWebhookSignaturePayload,
+} from "../utils/razorpay";
 import { emitToBranch, emitToOrder, emitToUser } from "../utils/socket";
 
-const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_KEY_SECRET
+const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
   ? new Razorpay({
       key_id: ENV.RAZORPAY_KEY_ID,
-      key_secret: ENV.RAZORPAY_KEY_SECRET,
+      key_secret: ENV.RAZORPAY_SECRET,
     })
   : null;
 
@@ -43,6 +56,88 @@ const emitPaymentUpdate = (order: {
   emitToBranch(order.branchId.toString(), "order.payment.updated", payload);
   emitToOrder(order._id.toString(), "order.payment.updated", payload);
   emitToUser(order.userId.toString(), "order.payment.updated", payload);
+};
+
+const mapProviderError = (error: unknown, fallbackMessage: string) => {
+  const providerError = error as {
+    statusCode?: number;
+    error?: { description?: string };
+    description?: string;
+    message?: string;
+  };
+
+  const message =
+    providerError?.error?.description ??
+    providerError?.description ??
+    providerError?.message ??
+    fallbackMessage;
+
+  return new AppError(message, 502);
+};
+
+const getAcceptanceWindowSeconds = (restaurant?: {
+  settings?: { orderAcceptanceWindowSec?: number };
+} | null) => restaurant?.settings?.orderAcceptanceWindowSec ?? ENV.ORDER_ACCEPTANCE_TIMEOUT_SEC;
+
+const buildPayloadHash = (rawBody: string) =>
+  crypto.createHash("sha256").update(rawBody).digest("hex");
+
+const recordWebhookEvent = async (input: {
+  provider: string;
+  eventId: string;
+  event: string;
+  entityId?: string;
+  rawBody: string;
+}) => {
+  try {
+    await WebhookEventModel.create({
+      provider: input.provider,
+      eventId: input.eventId,
+      event: input.event,
+      entityId: input.entityId,
+      payloadHash: buildPayloadHash(input.rawBody),
+      processedAt: new Date(),
+    });
+    return true;
+  } catch (error) {
+    const duplicateError = error as { code?: number };
+    if (duplicateError.code === 11000) {
+      return false;
+    }
+
+    throw error;
+  }
+};
+
+const syncOrderRefundState = async (orderId: Types.ObjectId | string) => {
+  const order = await OrderModel.findById(orderId);
+  if (!order) {
+    return null;
+  }
+
+  const refunds = await RefundModel.find({ orderId: order._id }).lean();
+  if (!refunds.length) {
+    order.refundStatus = RefundStatus.NOT_REQUIRED;
+  } else if (refunds.every((refund) => refund.status === RefundStatus.REFUNDED)) {
+    order.refundStatus = RefundStatus.REFUNDED;
+    order.paymentStatus = OrderPaymentStatus.REFUNDED;
+    if (order.paymentSnapshot) {
+      order.paymentSnapshot.settlementStatus = OrderPaymentStatus.REFUNDED;
+    }
+  } else if (refunds.some((refund) => refund.status === RefundStatus.PROCESSING)) {
+    order.refundStatus = RefundStatus.PROCESSING;
+    order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
+  } else if (refunds.some((refund) => refund.status === RefundStatus.PENDING)) {
+    order.refundStatus = RefundStatus.PENDING;
+    order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
+  } else if (refunds.some((refund) => refund.status === RefundStatus.FAILED)) {
+    order.refundStatus = RefundStatus.FAILED;
+  }
+
+  order.stateVersion = (order.stateVersion ?? 1) + 1;
+  await order.save();
+  emitPaymentUpdate(order);
+  return order;
 };
 
 const assertOrderPaymentAccess = (
@@ -115,7 +210,31 @@ export const initiatePaymentService = async (input: {
     idempotencyKey: input.idempotencyKey,
   });
   if (existingAttempt) {
-    return existingAttempt;
+    return {
+      paymentAttempt: existingAttempt,
+      checkout: {
+        keyId: ENV.RAZORPAY_KEY_ID,
+        amount: existingAttempt.amount,
+        currency: existingAttempt.currency,
+        orderId: existingAttempt.providerOrderId ?? existingAttempt.providerRefId,
+      },
+    };
+  }
+
+  const activeAttempt = await PaymentAttemptModel.findOne({
+    orderId: order._id,
+    purpose: input.purpose,
+    status: {
+      $in: [
+        PaymentStatus.INITIATED,
+        PaymentStatus.PENDING_CUSTOMER_ACTION,
+        PaymentStatus.AUTHORIZED,
+      ],
+    },
+  });
+
+  if (activeAttempt) {
+    throw new AppError("A payment attempt is already pending for this order", 409);
   }
 
   const amount = getDueAmountForPurpose(order, input.purpose);
@@ -123,7 +242,7 @@ export const initiatePaymentService = async (input: {
     throw new AppError("No amount due for this payment", 400);
   }
 
-  const providerRefId = razorpay
+  const providerOrderId = razorpay
     ? (
         await razorpay.orders.create({
           amount,
@@ -144,7 +263,8 @@ export const initiatePaymentService = async (input: {
     provider: PaymentProvider.RAZORPAY,
     purpose: input.purpose,
     idempotencyKey: input.idempotencyKey,
-    providerRefId,
+    providerRefId: providerOrderId,
+    providerOrderId,
     amount,
     currency: "INR",
     status: PaymentStatus.PENDING_CUSTOMER_ACTION,
@@ -155,13 +275,32 @@ export const initiatePaymentService = async (input: {
     },
   });
 
-  return attempt;
+  return {
+    paymentAttempt: attempt,
+    checkout: {
+      keyId: ENV.RAZORPAY_KEY_ID,
+      amount,
+      currency: "INR",
+      orderId: providerOrderId,
+      name: ENV.APP_NAME,
+      description: `Order ${input.purpose.toLowerCase().replace(/_/g, " ")}`,
+      notes: {
+        orderId: order._id.toString(),
+        purpose: input.purpose,
+      },
+    },
+  };
 };
 
 export const capturePaymentAttemptService = async (input: {
+  actor?: Express.AuthUser;
   paymentAttemptId: string;
+  providerOrderId?: string;
   providerPaymentId?: string;
+  providerSignature?: string;
   amount?: number;
+  providerPayload?: Record<string, unknown>;
+  skipSignatureVerification?: boolean;
 }) => {
   const session = await mongoose.startSession();
   let updatedOrder: any = null;
@@ -172,14 +311,68 @@ export const capturePaymentAttemptService = async (input: {
     if (!attempt) {
       throw new AppError("Payment attempt not found", 404);
     }
-    if ([PaymentStatus.CAPTURED, PaymentStatus.REFUNDED].includes(attempt.status as PaymentStatus)) {
+
+    if (attempt.status === PaymentStatus.CAPTURED) {
+      if (
+        !input.providerPaymentId ||
+        !attempt.providerPaymentId ||
+        attempt.providerPaymentId === input.providerPaymentId
+      ) {
+        updatedAttempt = attempt;
+        return;
+      }
+
+      throw new AppError("This payment attempt was already captured with another payment id", 409);
+    }
+
+    if (attempt.status === PaymentStatus.REFUNDED) {
       updatedAttempt = attempt;
       return;
+    }
+
+    const providerOrderId = input.providerOrderId ?? attempt.providerOrderId ?? attempt.providerRefId;
+    if (!providerOrderId) {
+      throw new AppError("Provider order id is missing for this payment attempt", 400);
+    }
+
+    if (!input.skipSignatureVerification) {
+      if (!input.providerPaymentId || !input.providerSignature) {
+        throw new AppError("Payment verification details are required", 400);
+      }
+
+      const isValidSignature = verifyRazorpayPaymentSignature({
+        orderId: providerOrderId,
+        paymentId: input.providerPaymentId,
+        signature: input.providerSignature,
+      });
+
+      if (!isValidSignature) {
+        attempt.status = PaymentStatus.FAILED;
+        attempt.failureSource = PaymentFailureSource.SIGNATURE_VERIFICATION;
+        attempt.lastFailureMessage = "Payment signature mismatch";
+        attempt.retries += 1;
+        await attempt.save({ session });
+        throw new AppError("Invalid payment signature", 401);
+      }
+    }
+
+    if (input.providerPaymentId) {
+      const duplicateAttempt = await PaymentAttemptModel.findOne({
+        providerPaymentId: input.providerPaymentId,
+        _id: { $ne: attempt._id },
+      }).session(session);
+
+      if (duplicateAttempt) {
+        throw new AppError("This payment id is already linked to another order", 409);
+      }
     }
 
     const order = await OrderModel.findById(attempt.orderId).session(session);
     if (!order) {
       throw new AppError("Order not found", 404);
+    }
+    if (input.actor) {
+      assertOrderPaymentAccess(input.actor, order);
     }
     if (order.OrderStatus === OrderStatus.CANCELLED) {
       throw new AppError("Cannot capture payment for cancelled order", 400);
@@ -189,9 +382,21 @@ export const capturePaymentAttemptService = async (input: {
     }
 
     const amount = input.amount ?? attempt.amount;
+    const restaurant = await RestaurantModel.findById(order.restaurantId)
+      .select("settings.orderAcceptanceWindowSec")
+      .lean()
+      .session(session);
 
     attempt.status = PaymentStatus.CAPTURED;
+    attempt.providerOrderId = providerOrderId;
+    attempt.providerRefId = providerOrderId;
     attempt.providerPaymentId = input.providerPaymentId ?? attempt.providerPaymentId ?? `captured_${randomUUID()}`;
+    attempt.providerSignature = input.providerSignature ?? attempt.providerSignature;
+    attempt.verifiedAt = new Date();
+    attempt.providerPayload = {
+      ...(attempt.providerPayload ?? {}),
+      ...(input.providerPayload ?? {}),
+    };
     attempt.capturedAt = new Date();
     await attempt.save({ session });
 
@@ -209,6 +414,10 @@ export const capturePaymentAttemptService = async (input: {
         order.OrderStatus === OrderStatus.AWAITING_ADVANCE_PAYMENT
       ) {
         order.OrderStatus = OrderStatus.PLACED;
+        order.acceptanceDeadlineAt = new Date(
+          Date.now() + getAcceptanceWindowSeconds(restaurant) * 1000,
+        );
+        order.acceptanceExpiredAt = undefined;
         order.statusHistory.push({
           state: OrderStatus.PLACED,
           actor: "system",
@@ -246,11 +455,14 @@ export const capturePaymentAttemptService = async (input: {
 
 export const capturePaymentAttemptByProviderRefService = async (input: {
   providerRefId?: string;
+  providerOrderId?: string;
   providerPaymentId?: string;
   amount?: number;
+  providerPayload?: Record<string, unknown>;
 }) => {
   const attempt = await PaymentAttemptModel.findOne({
     ...(input.providerRefId ? { providerRefId: input.providerRefId } : {}),
+    ...(input.providerOrderId ? { providerOrderId: input.providerOrderId } : {}),
     ...(input.providerPaymentId ? { providerPaymentId: input.providerPaymentId } : {}),
   });
 
@@ -260,8 +472,11 @@ export const capturePaymentAttemptByProviderRefService = async (input: {
 
   return capturePaymentAttemptService({
     paymentAttemptId: attempt._id.toString(),
+    providerOrderId: input.providerOrderId ?? input.providerRefId,
     providerPaymentId: input.providerPaymentId,
     amount: input.amount,
+    providerPayload: input.providerPayload,
+    skipSignatureVerification: true,
   });
 };
 
@@ -270,6 +485,7 @@ export const markPaymentFailedService = async (input: {
   code?: string;
   message?: string;
   retryable?: boolean;
+  failureSource?: PaymentFailureSource;
 }) => {
   const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
   if (!attempt) {
@@ -277,6 +493,7 @@ export const markPaymentFailedService = async (input: {
   }
 
   attempt.status = input.retryable ? PaymentStatus.RETRYABLE_FAILED : PaymentStatus.FAILED;
+  attempt.failureSource = input.failureSource ?? PaymentFailureSource.CUSTOMER;
   attempt.lastFailureCode = input.code;
   attempt.lastFailureMessage = input.message;
   attempt.retries += 1;
@@ -285,8 +502,25 @@ export const markPaymentFailedService = async (input: {
   return attempt;
 };
 
-export const refundPaymentService = async (paymentAttemptId: string) => {
-  const attempt = await PaymentAttemptModel.findById(paymentAttemptId);
+const createOrGetRefundRecord = async (input: {
+  paymentAttemptId: string;
+  actorType: "admin" | "customer" | "staff" | "system";
+  actorId?: Types.ObjectId;
+  idempotencyKey: string;
+  reason?: string;
+}) => {
+  const existingRefund = await RefundModel.findOne({
+    $or: [
+      { paymentAttemptId: input.paymentAttemptId },
+      { idempotencyKey: input.idempotencyKey },
+    ],
+  });
+
+  if (existingRefund) {
+    return existingRefund;
+  }
+
+  const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
   if (!attempt) {
     throw new AppError("Payment attempt not found", 404);
   }
@@ -295,19 +529,149 @@ export const refundPaymentService = async (paymentAttemptId: string) => {
     throw new AppError("Only captured payments can be refunded", 400);
   }
 
-  attempt.status = PaymentStatus.REFUNDED;
-  await attempt.save();
+  return RefundModel.create({
+    paymentAttemptId: attempt._id,
+    orderId: attempt.orderId,
+    provider: attempt.provider,
+    amount: attempt.amount,
+    currency: attempt.currency,
+    status: RefundStatus.PENDING,
+    idempotencyKey: input.idempotencyKey,
+    initiatedByActorType: input.actorType,
+    initiatedByActorId: input.actorId,
+    reason: input.reason,
+    nextRetryAt: new Date(),
+  });
+};
 
-  const order = await OrderModel.findById(attempt.orderId);
-  if (order?.paymentSnapshot) {
-    order.paymentStatus = OrderPaymentStatus.REFUNDED;
-    order.paymentSnapshot.settlementStatus = OrderPaymentStatus.REFUNDED;
-    order.stateVersion = (order.stateVersion ?? 1) + 1;
-    await order.save();
-    emitPaymentUpdate(order);
+export const processRefundByIdService = async (refundId: string) => {
+  const refundable = await RefundModel.findOneAndUpdate(
+    {
+      _id: refundId,
+      status: { $in: [RefundStatus.PENDING, RefundStatus.FAILED] },
+      nextRetryAt: { $lte: new Date() },
+    },
+    {
+      $set: {
+        status: RefundStatus.PROCESSING,
+      },
+      $inc: {
+        retryCount: 1,
+      },
+    },
+    { new: true },
+  );
+
+  if (!refundable) {
+    return RefundModel.findById(refundId);
   }
 
-  return attempt;
+  const attempt = await PaymentAttemptModel.findById(refundable.paymentAttemptId);
+  if (!attempt) {
+    throw new AppError("Payment attempt not found", 404);
+  }
+
+  try {
+    if (razorpay && attempt.providerPaymentId) {
+      const providerRefund = await razorpay.payments.refund(attempt.providerPaymentId, {
+        amount: refundable.amount,
+        notes: {
+          orderId: refundable.orderId.toString(),
+          paymentAttemptId: attempt._id.toString(),
+        },
+      });
+
+      refundable.providerRefundId = providerRefund.id;
+      refundable.providerPayload = providerRefund;
+    } else {
+      refundable.providerRefundId = refundable.providerRefundId ?? `sim_refund_${randomUUID()}`;
+      refundable.providerPayload = {
+        simulated: true,
+      };
+    }
+
+    refundable.status = RefundStatus.REFUNDED;
+    refundable.processedAt = new Date();
+    refundable.nextRetryAt = undefined;
+    refundable.lastErrorCode = undefined;
+    refundable.lastErrorMessage = undefined;
+    await refundable.save();
+
+    attempt.status = PaymentStatus.REFUNDED;
+    await attempt.save();
+    await syncOrderRefundState(attempt.orderId);
+    return refundable;
+  } catch (error) {
+    refundable.status = RefundStatus.FAILED;
+    refundable.failedAt = new Date();
+    refundable.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
+    refundable.lastErrorMessage = (error as Error)?.message ?? "Refund processing failed";
+    await refundable.save();
+    await syncOrderRefundState(refundable.orderId);
+    throw mapProviderError(error, "Refund processing failed");
+  }
+};
+
+export const queueRefundsForCancelledOrderService = async (input: {
+  orderId: string;
+  actorType: "admin" | "customer" | "staff" | "system";
+  actorId?: Types.ObjectId;
+  reason?: string;
+}) => {
+  const attempts = await PaymentAttemptModel.find({
+    orderId: input.orderId,
+    status: PaymentStatus.CAPTURED,
+  }).lean();
+
+  const refunds = await Promise.all(
+    attempts.map(async (attempt) => {
+      const refund = await createOrGetRefundRecord({
+        paymentAttemptId: attempt._id.toString(),
+        actorType: input.actorType,
+        actorId: input.actorId,
+        idempotencyKey: `refund_${attempt._id.toString()}`,
+        reason: input.reason,
+      });
+
+      return processRefundByIdService(refund._id.toString()).catch(() => refund);
+    }),
+  );
+
+  if (refunds.length) {
+    await syncOrderRefundState(input.orderId);
+  }
+
+  return refunds;
+};
+
+export const refundPaymentService = async (input: {
+  paymentAttemptId: string;
+  actorType: "admin" | "customer" | "staff" | "system";
+  actorId?: Types.ObjectId;
+  idempotencyKey: string;
+  reason?: string;
+}) => {
+  const refund = await createOrGetRefundRecord(input);
+  return processRefundByIdService(refund._id.toString());
+};
+
+export const retryPendingRefundsService = async () => {
+  const dueRefunds = await RefundModel.find({
+    status: { $in: [RefundStatus.PENDING, RefundStatus.FAILED] },
+    nextRetryAt: { $lte: new Date() },
+  })
+    .sort({ createdAt: 1 })
+    .limit(25)
+    .lean();
+
+  const results = await Promise.allSettled(
+    dueRefunds.map((refund) => processRefundByIdService(refund._id.toString())),
+  );
+
+  return {
+    attempted: dueRefunds.length,
+    processed: results.filter((result) => result.status === "fulfilled").length,
+  };
 };
 
 export const listPaymentsForOrderService = async (
@@ -320,22 +684,117 @@ export const listPaymentsForOrderService = async (
   }
 
   assertOrderPaymentAccess(actor, order);
-  return PaymentAttemptModel.find({ orderId: order._id }).sort({ createdAt: -1 }).lean();
+  const [payments, refunds] = await Promise.all([
+    PaymentAttemptModel.find({ orderId: order._id }).sort({ createdAt: -1 }).lean(),
+    RefundModel.find({ orderId: order._id }).sort({ createdAt: -1 }).lean(),
+  ]);
+
+  return payments.map((payment) => ({
+    ...payment,
+    refunds: refunds.filter(
+      (refund) => refund.paymentAttemptId.toString() === payment._id.toString(),
+    ),
+  }));
 };
 
 export const verifyRazorpayWebhookSignature = (rawBody: string, signature?: string) => {
-  if (!ENV.RAZORPAY_WEBHOOK_SECRET) {
-    return true;
-  }
-
-  if (!signature) {
+  if (!signature && ENV.RAZORPAY_WEBHOOK_SECRET) {
     throw new AppError("Missing Razorpay signature", 401);
   }
 
-  const digest = crypto
-    .createHmac("sha256", ENV.RAZORPAY_WEBHOOK_SECRET)
-    .update(rawBody)
-    .digest("hex");
+  if (!signature) {
+    return true;
+  }
 
-  return digest === signature;
+  return verifyRazorpayWebhookSignaturePayload({
+    rawBody,
+    signature,
+  });
+};
+
+export const handleRazorpayWebhookEventService = async (input: {
+  rawBody: string;
+  signature?: string;
+  eventId?: string;
+  payload: any;
+}) => {
+  if (!verifyRazorpayWebhookSignature(input.rawBody, input.signature)) {
+    throw new AppError("Invalid Razorpay signature", 401);
+  }
+
+  const event = input.payload?.event;
+  const paymentEntity = input.payload?.payload?.payment?.entity;
+  const refundEntity = input.payload?.payload?.refund?.entity;
+  const entityId = refundEntity?.id ?? paymentEntity?.id ?? paymentEntity?.order_id;
+  const eventId = input.eventId ?? `${event}:${entityId ?? buildPayloadHash(input.rawBody)}`;
+
+  const shouldProcess = await recordWebhookEvent({
+    provider: PaymentProvider.RAZORPAY,
+    eventId,
+    event,
+    entityId,
+    rawBody: input.rawBody,
+  });
+
+  if (!shouldProcess) {
+    return { duplicate: true };
+  }
+
+  if (event === "payment.captured" && paymentEntity) {
+    await capturePaymentAttemptByProviderRefService({
+      providerOrderId: paymentEntity.order_id,
+      providerPaymentId: paymentEntity.id,
+      amount: paymentEntity.amount,
+      providerPayload: paymentEntity,
+    });
+  }
+
+  if (event === "payment.failed" && paymentEntity) {
+    const matchingAttempt = await PaymentAttemptModel.findOne({
+      providerOrderId: paymentEntity.order_id,
+    });
+
+    if (matchingAttempt?._id) {
+      await markPaymentFailedService({
+        paymentAttemptId: matchingAttempt._id.toString(),
+        code: paymentEntity.error_code,
+        message: paymentEntity.error_description,
+        retryable: true,
+        failureSource: PaymentFailureSource.WEBHOOK,
+      });
+    }
+  }
+
+  if ((event === "refund.processed" || event === "refund.created") && refundEntity) {
+    const refund = await RefundModel.findOne({
+      providerRefundId: refundEntity.id,
+    });
+
+    if (refund) {
+      refund.status = event === "refund.processed" ? RefundStatus.REFUNDED : RefundStatus.PROCESSING;
+      refund.providerPayload = refundEntity;
+      if (event === "refund.processed") {
+        refund.processedAt = new Date();
+      }
+      await refund.save();
+      await syncOrderRefundState(refund.orderId);
+    }
+  }
+
+  if (event === "refund.failed" && refundEntity) {
+    const refund = await RefundModel.findOne({
+      providerRefundId: refundEntity.id,
+    });
+
+    if (refund) {
+      refund.status = RefundStatus.FAILED;
+      refund.providerPayload = refundEntity;
+      refund.lastErrorMessage = refundEntity?.error_description ?? "Refund failed";
+      refund.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
+      await refund.save();
+      await syncOrderRefundState(refund.orderId);
+    }
+  }
+
+  return { duplicate: false };
 };

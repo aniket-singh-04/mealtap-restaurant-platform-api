@@ -1,9 +1,12 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler";
 import {
+  completeRestaurantPaymentConnectionService,
   createRestaurantService,
+  getRestaurantPaymentConnectionService,
   getRestaurantByIdService,
   getAllRestaurantsService,
+  startRestaurantPaymentConnectionService,
   updateRestaurantService,
   toggleRestaurantStatusService,
 } from "../services/restaurant.service";
@@ -119,6 +122,45 @@ export const toggleRestaurantStatus = asyncHandler(
       },
     });
   }
+);
+
+export const getRestaurantPaymentConnection = asyncHandler(
+  async (req: Request<{ restaurantId: string }>, res: Response) => {
+    const data = await getRestaurantPaymentConnectionService(req, req.params.restaurantId);
+
+    res.status(200).json({
+      success: true,
+      data,
+    });
+  },
+);
+
+export const startRestaurantPaymentConnection = asyncHandler(
+  async (req: Request<{ restaurantId: string }>, res: Response) => {
+    const data = await startRestaurantPaymentConnectionService(
+      req,
+      req.params.restaurantId,
+      req.body,
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "Razorpay Route onboarding submitted",
+      data,
+    });
+  },
+);
+
+export const completeRestaurantPaymentConnection = asyncHandler(
+  async (req: Request<{ restaurantId: string }>, res: Response) => {
+    const data = await completeRestaurantPaymentConnectionService(req, req.params.restaurantId);
+
+    res.status(200).json({
+      success: true,
+      message: "Razorpay Route activation status synced",
+      data,
+    });
+  },
 );
 
 

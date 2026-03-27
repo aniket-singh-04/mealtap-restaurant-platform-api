@@ -61,9 +61,21 @@ export const updateOwnAccountSchema = z.object({
       name: nameSchema.optional(),
       email: emailSchema.optional(),
       phone: phoneSchema.optional(),
-      password: passwordSchema.optional(),
     })
     .refine((data) => Object.keys(data).length > 0, {
       message: "At least one field must be provided",
     }),
+});
+
+export const createAvatarUploadUrlSchema = z.object({
+  body: z.object({
+    fileName: z.string().trim().min(1, "fileName is required"),
+    contentType: z.string().trim().min(1, "contentType is required"),
+  }),
+});
+
+export const saveAvatarSchema = z.object({
+  body: z.object({
+    s3Key: z.string().trim().min(1, "s3Key is required"),
+  }),
 });

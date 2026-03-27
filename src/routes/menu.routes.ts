@@ -20,6 +20,7 @@ import {
 import { authorize } from "../middlewares/authorize";
 import { UserRole } from "../types/userType";
 import { protect } from "../middlewares/auth.middleware";
+import { ensureOperationalRestaurantAccess } from "../middlewares/subscription-access.middleware";
 
 const router = Router();
 
@@ -37,6 +38,7 @@ router.post(
   "/",
   protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(createMenuSchema),
   menuCreate
 );
@@ -45,6 +47,7 @@ router.post(
   "/uploads/presign",
   protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(createMenuUploadUrlSchema),
   createMenuUploadUrl,
 );
@@ -54,6 +57,7 @@ router.patch(
   "/:menuId",
   protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(updateMenuSchema),
   updateMenu
 );
@@ -62,6 +66,7 @@ router.delete(
   "/:menuId",
   protect,
   authorize(UserRole.RESTRO_OWNER, UserRole.BRANCH_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(menuIdSchema),
   deleteMenu,
 );

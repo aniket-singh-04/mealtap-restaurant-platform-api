@@ -1,14 +1,19 @@
 import { Router } from "express";
 import {
+  completeRestaurantPaymentConnection,
   createRestaurant,
+  getRestaurantPaymentConnection,
   getRestaurantById,
   getAllRestaurants,
+  startRestaurantPaymentConnection,
   updateRestaurant,
   toggleRestaurantStatus,
 } from "../controllers/restaurant.controller";
 import { validate } from "../middlewares/validate";
 import {
   createRestaurantSchema,
+  restaurantIdParamSchema,
+  restaurantPaymentConnectionOnboardSchema,
   updateRestaurantSchema,
   toggleRestaurantStatusSchema,
 } from "../validators/restaurant.validator";
@@ -46,6 +51,30 @@ router.patch(
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(toggleRestaurantStatusSchema),
   toggleRestaurantStatus
+);
+
+router.get(
+  "/:restaurantId/payment-connection",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  validate(restaurantIdParamSchema),
+  getRestaurantPaymentConnection,
+);
+
+router.post(
+  "/:restaurantId/payment-connection/onboard",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  validate(restaurantPaymentConnectionOnboardSchema),
+  startRestaurantPaymentConnection,
+);
+
+router.post(
+  "/:restaurantId/payment-connection/complete",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  validate(restaurantIdParamSchema),
+  completeRestaurantPaymentConnection,
 );
 
 export default router;

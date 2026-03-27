@@ -5,12 +5,24 @@ export enum SubscriptionBillingCycle {
   YEARLY = "YEARLY",
 }
 
+export enum SubscriptionKind {
+  TRIAL = "TRIAL",
+  PAID = "PAID",
+}
+
 export enum SubscriptionStatus {
   PENDING = "PENDING",
   ACTIVE = "ACTIVE",
   CANCELLED = "CANCELLED",
   EXPIRED = "EXPIRED",
   FAILED = "FAILED",
+}
+
+export enum SubscriptionAccessStatus {
+  PENDING = "PENDING",
+  ACTIVE = "ACTIVE",
+  GRACE = "GRACE",
+  BLOCKED = "BLOCKED",
 }
 
 export enum SubscriptionPaymentStatus {
@@ -41,6 +53,7 @@ export interface IRestaurantSubscription {
   restaurantId: Types.ObjectId;
   ownerUserId: Types.ObjectId;
   planId: Types.ObjectId;
+  kind: SubscriptionKind;
   subscriptionId?: string;
   razorpayPaymentId?: string;
   razorpaySignature?: string;
@@ -52,6 +65,13 @@ export interface IRestaurantSubscription {
   currentPeriodEnd?: Date;
   activatedAt?: Date;
   cancelledAt?: Date;
+  trialStartsAt?: Date;
+  trialEndsAt?: Date;
+  graceStartsAt?: Date;
+  graceEndsAt?: Date;
+  lastReminderSentAt?: Date;
+  lastReminderType?: string;
+  accessStatus?: SubscriptionAccessStatus;
   providerPayload?: Record<string, unknown>;
   planSnapshot: {
     code: string;

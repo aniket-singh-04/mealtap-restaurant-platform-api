@@ -42,3 +42,48 @@ export const confirmEmailVerificationSchema = z.object({
     token: z.string().min(1, "token is required"),
   }),
 });
+
+export const verifyOtpSchema = z.object({
+  body: z.object({
+    challengeId: z.string().min(1, "challengeId is required"),
+    otp: z
+      .string()
+      .trim()
+      .regex(/^[0-9]{4,6}$/, "OTP must be 4 to 6 digits"),
+  }),
+});
+
+export const forgotPasswordSchema = z.object({
+  body: z
+    .object({
+      email: z.string().email("Invalid email address").optional().or(z.literal("")),
+      phone: z
+        .string()
+        .regex(/^[0-9]{10}$/, "Phone number must be exactly 10 digits")
+        .optional()
+        .or(z.literal("")),
+    })
+    .refine(
+      (data) => (data.email && data.email !== "") || (data.phone && data.phone !== ""),
+      { message: "Either email or phone is required" },
+    ),
+});
+
+export const resetPasswordSchema = z.object({
+  body: z.object({
+    userId: z.string().min(1, "userId is required"),
+    token: z.string().min(1, "token is required"),
+    password: z.string().min(6, "Password must be at least 6 characters"),
+  }),
+});
+
+export const confirmPasswordChangeSchema = z.object({
+  body: z.object({
+    challengeId: z.string().min(1, "challengeId is required"),
+    otp: z
+      .string()
+      .trim()
+      .regex(/^[0-9]{4,6}$/, "OTP must be 4 to 6 digits"),
+    newPassword: z.string().min(6, "Password must be at least 6 characters"),
+  }),
+});

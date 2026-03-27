@@ -103,6 +103,10 @@ io.on("connection", (socket) => {
     socket.join(`user:${socket.data.userId}`);
   }
 
+  if (socket.data.restroId) {
+    socket.join(`restaurant:${socket.data.restroId}`);
+  }
+
   for (const branchId of socket.data.branchIds ?? []) {
     socket.join(`branch:${branchId}`);
   }
@@ -114,6 +118,12 @@ io.on("connection", (socket) => {
   socket.on("branch.subscribe", (branchId: string) => {
     if ((socket.data.branchIds ?? []).includes(branchId)) {
       socket.join(`branch:${branchId}`);
+    }
+  });
+
+  socket.on("restaurant.subscribe", (restaurantId: string) => {
+    if (socket.data.restroId === restaurantId) {
+      socket.join(`restaurant:${restaurantId}`);
     }
   });
 });

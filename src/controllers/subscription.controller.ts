@@ -6,6 +6,7 @@ import {
   initiateRestaurantSubscriptionService,
   listRestaurantSubscriptionHistoryService,
   listSubscriptionPlansService,
+  startRestaurantTrialSubscriptionService,
   verifyRestaurantSubscriptionService,
 } from "../services/subscription.service";
 
@@ -25,6 +26,16 @@ export const initiateSubscription = asyncHandler(async (req: Request, res: Respo
   res.status(201).json({
     success: true,
     data: result,
+  });
+});
+
+export const startTrialSubscription = asyncHandler(async (req: Request, res: Response) => {
+  const subscription = await startRestaurantTrialSubscriptionService(req.user);
+
+  res.status(201).json({
+    success: true,
+    message: "Free trial activated",
+    data: subscription,
   });
 });
 

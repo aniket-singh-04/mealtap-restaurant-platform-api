@@ -25,7 +25,12 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignaturePayload,
 } from "../utils/razorpay";
-import { emitToBranch, emitToOrder, emitToUser } from "../utils/socket";
+import {
+  emitToBranch,
+  emitToOrder,
+  emitToRestaurant,
+  emitToUser,
+} from "../utils/socket";
 
 const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
   ? new Razorpay({
@@ -36,6 +41,7 @@ const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
 
 const emitPaymentUpdate = (order: {
   _id: Types.ObjectId;
+  restaurantId: Types.ObjectId;
   branchId: Types.ObjectId;
   userId: Types.ObjectId;
   stateVersion?: number;
@@ -54,6 +60,7 @@ const emitPaymentUpdate = (order: {
   };
 
   emitToBranch(order.branchId.toString(), "order.payment.updated", payload);
+  emitToRestaurant(order.restaurantId.toString(), "order.payment.updated", payload);
   emitToOrder(order._id.toString(), "order.payment.updated", payload);
   emitToUser(order.userId.toString(), "order.payment.updated", payload);
 };
@@ -72,7 +79,12 @@ const mapProviderError = (error: unknown, fallbackMessage: string) => {
     providerError?.message ??
     fallbackMessage;
 
-  return new AppError(message, 502);
+  const statusCode =
+    providerError?.statusCode && providerError.statusCode >= 400 && providerError.statusCode < 500
+      ? providerError.statusCode
+      : 502;
+
+  return new AppError(message, statusCode);
 };
 
 const getAcceptanceWindowSeconds = (restaurant?: {
@@ -81,6 +93,20 @@ const getAcceptanceWindowSeconds = (restaurant?: {
 
 const buildPayloadHash = (rawBody: string) =>
   crypto.createHash("sha256").update(rawBody).digest("hex");
+
+const buildRazorpayReceipt = (input: {
+  orderId: Types.ObjectId | string;
+  purpose: PaymentPurpose;
+}) => {
+  const normalizedOrderId = input.orderId.toString().replace(/[^a-zA-Z0-9]/g, "").slice(-24);
+  const purposeSuffix =
+    input.purpose === PaymentPurpose.FINAL_SETTLEMENT ? "fin" : "adv";
+
+  return `o${normalizedOrderId}_${purposeSuffix}`.slice(0, 40);
+};
+
+const isValidRazorpayLinkedAccountId = (value?: string | null) =>
+  typeof value === "string" && /^acc_[A-Za-z0-9]{14}$/.test(value);
 
 const recordWebhookEvent = async (input: {
   provider: string;
@@ -206,6 +232,35 @@ export const initiatePaymentService = async (input: {
     throw new AppError("Advance payment is not applicable for this order", 400);
   }
 
+  if (
+    input.purpose === PaymentPurpose.FINAL_SETTLEMENT &&
+    order.OrderStatus !== OrderStatus.READY
+  ) {
+    throw new AppError("Final settlement is only available once the order is ready", 400);
+  }
+
+  const restaurant = await RestaurantModel.findById(order.restaurantId)
+    .select("paymentConnection")
+    .lean();
+
+  if (
+    !restaurant?.paymentConnection ||
+    restaurant.paymentConnection.status !== "ACTIVE" ||
+    !restaurant.paymentConnection.chargesEnabled
+  ) {
+    throw new AppError(
+      "This restaurant has not completed online payment onboarding yet",
+      409,
+    );
+  }
+
+  const paymentConnection = restaurant.paymentConnection;
+  const transferAccountId = isValidRazorpayLinkedAccountId(
+    paymentConnection.routeAccountId,
+  )
+    ? paymentConnection.routeAccountId
+    : undefined;
+
   const existingAttempt = await PaymentAttemptModel.findOne({
     idempotencyKey: input.idempotencyKey,
   });
@@ -243,17 +298,42 @@ export const initiatePaymentService = async (input: {
   }
 
   const providerOrderId = razorpay
-    ? (
-        await razorpay.orders.create({
-          amount,
-          currency: "INR",
-          receipt: `order_${order._id.toString()}_${input.purpose}`,
-          notes: {
-            orderId: order._id.toString(),
-            purpose: input.purpose,
-          },
-        })
-      ).id
+    ? await (async () => {
+        try {
+          const razorpayOrder = await (razorpay as any).orders.create({
+            amount,
+            currency: "INR",
+            receipt: buildRazorpayReceipt({
+              orderId: order._id,
+              purpose: input.purpose,
+            }),
+            notes: {
+              orderId: order._id.toString(),
+              purpose: input.purpose,
+              routeAccountId: transferAccountId ?? "",
+            },
+            ...(transferAccountId
+              ? {
+                  transfers: [
+                    {
+                      account: transferAccountId,
+                      amount,
+                      currency: "INR",
+                      notes: {
+                        orderId: order._id.toString(),
+                        purpose: input.purpose,
+                      },
+                    },
+                  ],
+                }
+              : {}),
+          });
+
+          return razorpayOrder.id;
+        } catch (error) {
+          throw mapProviderError(error, "Unable to initiate online payment");
+        }
+      })()
     : `sim_${randomUUID()}`;
 
   const attempt = await PaymentAttemptModel.create({
@@ -435,6 +515,7 @@ export const capturePaymentAttemptService = async (input: {
           ? OrderPaymentStatus.FULLY_SETTLED
           : OrderPaymentStatus.PARTIALLY_SETTLED;
       order.paymentSnapshot.settlementStatus = order.paymentStatus;
+      order.paymentSnapshot.readyForSettlement = order.paymentSnapshot.remainingDue > 0;
     }
 
     order.stateVersion = (order.stateVersion ?? 1) + 1;

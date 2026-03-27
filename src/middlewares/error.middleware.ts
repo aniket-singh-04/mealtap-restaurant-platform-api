@@ -93,8 +93,9 @@ export const globalErrorHandler = (
       err.name === "TokenExpiredError" ? "Session expired" : "Unauthorized",
     );
   }
-
-  const lowerCaseMessage = err.message.toLowerCase();
+  console.log(err)
+  const lowerCaseMessage =
+    typeof err?.message === "string" ? err.message.toLowerCase() : "";
   if (
     lowerCaseMessage.includes("smtp") ||
     lowerCaseMessage.includes("nodemailer") ||

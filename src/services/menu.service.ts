@@ -11,6 +11,7 @@ import {
   getSignedReadUrl,
   getSignedUploadUrl,
 } from "./s3.service";
+import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
 
 type ViewMenuOptions = {
   restaurantId?: string;
@@ -249,6 +250,10 @@ export const viewMenuService = async ({
     .sort({ category: 1, name: 1 })
     .lean();
 
+  if (menuList[0]?.restaurantId) {
+    await assertRestaurantOperationalSubscriptionAccessService(menuList[0].restaurantId);
+  }
+
   return Promise.all(menuList.map(serializeMenu));
 };
 
@@ -266,6 +271,8 @@ export const getMenuByIdService = async (menuId: string) => {
   if (!menu) {
     throw new AppError("Menu item not found", 404);
   }
+
+  await assertRestaurantOperationalSubscriptionAccessService(menu.restaurantId);
 
   return serializeMenu(menu);
 };

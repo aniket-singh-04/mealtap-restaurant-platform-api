@@ -1,8 +1,10 @@
 import mongoose, { Types } from "mongoose";
+import { randomUUID } from "crypto";
 import { ENV } from "../config/env";
 import { BranchModel } from "../model/branch.model";
 import { MenuModel } from "../model/menu.model";
 import { OrderModel } from "../model/order.model";
+import { PaymentAttemptModel } from "../model/paymentAttempt.model";
 import { RestaurantModel } from "../model/restaurant.model";
 import { TableModel, TableStatus } from "../model/table.model";
 import {
@@ -16,10 +18,16 @@ import {
   PaymentStatus,
   RefundStatus,
 } from "../types/orderTypes";
+import {
+  PaymentProvider,
+  PaymentPurpose,
+  PaymentStatus as PaymentAttemptStatus,
+} from "../types/paymentTypes";
 import { AppError } from "../utils/AppError";
-import { emitToBranch, emitToOrder, emitToUser } from "../utils/socket";
+import { emitToBranch, emitToOrder, emitToRestaurant, emitToUser } from "../utils/socket";
 import { UserRole } from "../types/userType";
 import { queueRefundsForCancelledOrderService } from "./payment-core.service";
+import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
 
 const toObjectId = (value: string, fieldName: string) => {
   if (!Types.ObjectId.isValid(value)) {
@@ -170,6 +178,7 @@ const allowedTransitions = buildTransitionMap();
 
 const emitOrderChange = (order: {
   _id: Types.ObjectId;
+  restaurantId: Types.ObjectId;
   branchId: Types.ObjectId;
   userId: Types.ObjectId;
   OrderStatus: OrderStatus;
@@ -192,6 +201,7 @@ const emitOrderChange = (order: {
   };
 
   emitToBranch(order.branchId.toString(), "order.updated", payload);
+  emitToRestaurant(order.restaurantId.toString(), "order.updated", payload);
   emitToOrder(order._id.toString(), "order.updated", payload);
   emitToUser(order.userId.toString(), "order.updated", payload);
 };
@@ -298,6 +308,71 @@ const normalizeId = (value: unknown) =>
     ? (value as { toString: () => string }).toString()
     : value;
 
+const buildPaymentSummary = (plain: any) => {
+  const mode = plain.paymentSnapshot?.mode;
+  const remainingDue = plain.paymentSnapshot?.remainingDue ?? 0;
+  const readySettlementRequired =
+    plain.OrderStatus === OrderStatus.READY && remainingDue > 0;
+
+  return plain.paymentSnapshot
+    ? {
+        mode,
+        advanceRequired: plain.paymentSnapshot.advanceRequired,
+        advanceReceived: plain.paymentSnapshot.advanceReceived,
+        remainingDue,
+        settlementStatus: plain.paymentSnapshot.settlementStatus,
+        readySettlementRequired,
+        canInitiateAdvancePayment:
+          plain.OrderStatus === OrderStatus.AWAITING_ADVANCE_PAYMENT &&
+          mode === PaymentCollectionMode.ONLINE_ADVANCE &&
+          remainingDue > 0,
+        canInitiateFinalOnlinePayment: readySettlementRequired,
+        canConfirmCash:
+          (plain.OrderStatus === OrderStatus.AWAITING_CASH_CONFIRMATION &&
+            mode === PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF) ||
+          readySettlementRequired,
+      }
+    : null;
+};
+
+const createCapturedCashAttempt = async (input: {
+  session: mongoose.ClientSession;
+  order: {
+    _id: Types.ObjectId;
+    branchId: Types.ObjectId;
+    userId: Types.ObjectId;
+  };
+  amount: number;
+  purpose: PaymentPurpose;
+  actorId?: Types.ObjectId;
+}) => {
+  const records = await PaymentAttemptModel.create(
+    [
+      {
+        orderId: input.order._id,
+        branchId: input.order.branchId,
+        customerId: input.order.userId,
+        provider: PaymentProvider.CASH,
+        purpose: input.purpose,
+        idempotencyKey: `cash_${input.order._id.toString()}_${input.purpose}_${randomUUID()}`,
+        providerRefId: `cash_${randomUUID()}`,
+        providerOrderId: `cash_${randomUUID()}`,
+        amount: input.amount,
+        currency: "INR",
+        status: PaymentAttemptStatus.CAPTURED,
+        verifiedAt: new Date(),
+        capturedAt: new Date(),
+        providerPayload: {
+          confirmedBy: input.actorId?.toString() ?? null,
+        },
+      },
+    ],
+    { session: input.session },
+  );
+
+  return records[0];
+};
+
 export const serializeOrder = (order: any) => {
   const plain =
     typeof order?.toObject === "function"
@@ -318,15 +393,7 @@ export const serializeOrder = (order: any) => {
     canCustomerCancel: canCustomerCancelOrder(plain),
     canStaffCancel: canStaffCancelOrder(plain),
     canAccept: [OrderStatus.PLACED, OrderStatus.ACCEPTANCE_EXPIRED].includes(plain.OrderStatus),
-    paymentSummary: plain.paymentSnapshot
-      ? {
-          mode: plain.paymentSnapshot.mode,
-          advanceRequired: plain.paymentSnapshot.advanceRequired,
-          advanceReceived: plain.paymentSnapshot.advanceReceived,
-          remainingDue: plain.paymentSnapshot.remainingDue,
-          settlementStatus: plain.paymentSnapshot.settlementStatus,
-        }
-      : null,
+    paymentSummary: buildPaymentSummary(plain),
     refundSummary: {
       status: plain.refundStatus ?? RefundStatus.NOT_REQUIRED,
     },
@@ -351,6 +418,8 @@ export const createOrderService = async (
     payload.tableId && payload.orderType === OrderType.DINE_IN
       ? toObjectId(payload.tableId, "tableId")
       : undefined;
+
+  await assertRestaurantOperationalSubscriptionAccessService(restaurantId);
 
   const [restaurant, branch, table] = await Promise.all([
     RestaurantModel.findById(restaurantId).lean(),
@@ -397,42 +466,72 @@ export const createOrderService = async (
   const advanceRequired =
     payload.paymentMode === PaymentCollectionMode.ONLINE_ADVANCE
       ? Math.ceil((totalsSnapshot.grandTotal * advancePercentBps) / 10000)
-      : totalsSnapshot.grandTotal;
+      : payload.paymentMode === PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF
+        ? totalsSnapshot.grandTotal
+        : 0;
 
   const status =
     payload.paymentMode === PaymentCollectionMode.ONLINE_ADVANCE
       ? OrderStatus.AWAITING_ADVANCE_PAYMENT
-      : OrderStatus.AWAITING_CASH_CONFIRMATION;
+      : payload.paymentMode === PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF
+        ? OrderStatus.AWAITING_CASH_CONFIRMATION
+        : OrderStatus.PLACED;
 
-  const order = await OrderModel.create({
-    restaurantId,
-    branchId,
-    ...(tableId ? { tableId } : {}),
-    userId: actor._id,
-    orderType: payload.orderType as OrderType,
-    orderSource: actor.role === UserRole.STAFF ? OrderSource.STAFF_CREATED : OrderSource.QR_DINE_IN,
-    OrderStatus: status,
-    itemsSnapshot,
-    totalsSnapshot,
-    paymentStatus: PaymentStatus.PENDING,
-    paymentSnapshot: {
-      mode: payload.paymentMode,
-      advanceRequired,
-      advanceReceived: 0,
-      remainingDue: totalsSnapshot.grandTotal,
-      settlementStatus: PaymentStatus.PENDING,
-    },
-    notes: payload.notes?.trim(),
-    refundStatus: RefundStatus.NOT_REQUIRED,
-    statusHistory: [
-      {
-        state: status,
-        actor: actor.role === UserRole.STAFF ? "staff" : "customer",
-        actorId: actor._id,
-        timestamp: new Date(),
+  const paymentStatus =
+    payload.paymentMode === PaymentCollectionMode.SETTLE_ON_READY
+      ? PaymentStatus.NO_PAID
+      : PaymentStatus.PENDING;
+
+  const session = await mongoose.startSession();
+  let order: any = null;
+
+  await session.withTransaction(async () => {
+    const orderPayload: Record<string, unknown> = {
+      restaurantId,
+      branchId,
+      ...(tableId ? { tableId } : {}),
+      userId: actor._id,
+      orderType: payload.orderType as OrderType,
+      orderSource:
+        actor.role === UserRole.STAFF ? OrderSource.STAFF_CREATED : OrderSource.QR_DINE_IN,
+      OrderStatus: status,
+      itemsSnapshot,
+      totalsSnapshot,
+      paymentStatus,
+      paymentSnapshot: {
+        mode: payload.paymentMode,
+        advanceRequired,
+        advanceReceived: 0,
+        remainingDue: totalsSnapshot.grandTotal,
+        settlementStatus: paymentStatus,
+        readyForSettlement: false,
       },
-    ],
+      notes: payload.notes?.trim(),
+      refundStatus: RefundStatus.NOT_REQUIRED,
+      statusHistory: [
+        {
+          state: status,
+          actor: actor.role === UserRole.STAFF ? "staff" : "customer",
+          actorId: actor._id,
+          timestamp: new Date(),
+          ...(payload.paymentMode === PaymentCollectionMode.SETTLE_ON_READY
+            ? { reason: "Customer selected final settlement on ready" }
+            : {}),
+        },
+      ],
+    };
+
+    if (status === OrderStatus.PLACED) {
+      orderPayload.acceptanceDeadlineAt = new Date(
+        Date.now() + getAcceptanceWindowSeconds(restaurant) * 1000,
+      );
+    }
+
+    const createdOrders = await OrderModel.create([orderPayload], { session });
+    order = createdOrders[0];
   });
+
+  session.endSession();
 
   emitToUser(actor._id.toString(), "order.created", {
     orderId: order._id.toString(),
@@ -560,6 +659,8 @@ export const modifyOrderService = async (
       order.paymentSnapshot.advanceRequired = Math.ceil(
         (totalsSnapshot.grandTotal * advancePercentBps) / 10000,
       );
+    } else if (order.paymentSnapshot.mode === PaymentCollectionMode.SETTLE_ON_READY) {
+      order.paymentSnapshot.advanceRequired = 0;
     } else {
       order.paymentSnapshot.advanceRequired = totalsSnapshot.grandTotal;
     }
@@ -614,14 +715,18 @@ export const cancelOrderService = async (
   if (paymentSnapshot && paymentSnapshot.advanceReceived > 0) {
     order.paymentStatus = PaymentStatus.REFUND_PENDING;
     paymentSnapshot.settlementStatus = PaymentStatus.REFUND_PENDING;
+    paymentSnapshot.readyForSettlement = false;
     order.refundStatus = RefundStatus.PENDING;
   } else {
+    if (paymentSnapshot) {
+      paymentSnapshot.readyForSettlement = false;
+    }
     order.refundStatus = RefundStatus.NOT_REQUIRED;
   }
 
   await order.save();
 
-  if (paymentSnapshot?.advanceReceived > 0) {
+  if ((paymentSnapshot?.advanceReceived ?? 0) > 0) {
     await queueRefundsForCancelledOrderService({
       orderId: order._id.toString(),
       actorType: actorHistoryRole,
@@ -654,8 +759,8 @@ export const confirmCashOrderService = async (
     }
     assertCustomerOrderAccess(actor, order);
 
-    if (order.OrderStatus !== OrderStatus.AWAITING_CASH_CONFIRMATION) {
-      throw new AppError("Order is not awaiting cash confirmation", 400);
+    if (!order.paymentSnapshot) {
+      throw new AppError("Payment snapshot missing on order", 500);
     }
 
     const restaurant = await RestaurantModel.findById(order.restaurantId)
@@ -663,23 +768,55 @@ export const confirmCashOrderService = async (
       .lean()
       .session(session);
 
-    applyPlacedState({
-      order,
-      acceptanceWindowSec: getAcceptanceWindowSeconds(restaurant),
-      actor: "staff",
-      actorId: actor._id,
-      reason: "Cash confirmed by staff",
-    });
+    if (order.OrderStatus === OrderStatus.AWAITING_CASH_CONFIRMATION) {
+      await createCapturedCashAttempt({
+        session,
+        order,
+        amount: order.totalsSnapshot.grandTotal,
+        purpose: PaymentPurpose.ADVANCE,
+        actorId: actor._id,
+      });
 
-    order.paymentStatus = PaymentStatus.FULLY_SETTLED;
-    if (order.paymentSnapshot) {
+      applyPlacedState({
+        order,
+        acceptanceWindowSec: getAcceptanceWindowSeconds(restaurant),
+        actor: "staff",
+        actorId: actor._id,
+        reason: "Cash confirmed by staff",
+      });
+
+      order.paymentStatus = PaymentStatus.FULLY_SETTLED;
       order.paymentSnapshot.advanceReceived = order.totalsSnapshot.grandTotal;
       order.paymentSnapshot.advanceRequired = order.totalsSnapshot.grandTotal;
       order.paymentSnapshot.remainingDue = 0;
       order.paymentSnapshot.settlementStatus = PaymentStatus.FULLY_SETTLED;
       order.paymentSnapshot.cashConfirmedBy = actor._id;
       order.paymentSnapshot.cashConfirmedAt = new Date();
+      order.paymentSnapshot.readyForSettlement = false;
+    } else if (
+      order.OrderStatus === OrderStatus.READY &&
+      order.paymentSnapshot.remainingDue > 0
+    ) {
+      const remainingDue = order.paymentSnapshot.remainingDue;
+      await createCapturedCashAttempt({
+        session,
+        order,
+        amount: remainingDue,
+        purpose: PaymentPurpose.FINAL_SETTLEMENT,
+        actorId: actor._id,
+      });
+
+      order.paymentSnapshot.advanceReceived += remainingDue;
+      order.paymentSnapshot.remainingDue = 0;
+      order.paymentSnapshot.settlementStatus = PaymentStatus.FULLY_SETTLED;
+      order.paymentSnapshot.cashConfirmedBy = actor._id;
+      order.paymentSnapshot.cashConfirmedAt = new Date();
+      order.paymentSnapshot.readyForSettlement = false;
+      order.paymentStatus = PaymentStatus.FULLY_SETTLED;
+    } else {
+      throw new AppError("Order is not awaiting a cash confirmation step", 400);
     }
+
     order.stateVersion = (order.stateVersion ?? 1) + 1;
     await order.save({ session });
     updatedOrder = order;
@@ -724,6 +861,11 @@ export const advanceOrderStatusService = async (
     timestamp: new Date(),
     reason,
   });
+
+  if (order.paymentSnapshot) {
+    order.paymentSnapshot.readyForSettlement =
+      nextState === OrderStatus.READY && order.paymentSnapshot.remainingDue > 0;
+  }
 
   if (nextState === OrderStatus.COMPLETED) {
     order.completedAt = new Date();

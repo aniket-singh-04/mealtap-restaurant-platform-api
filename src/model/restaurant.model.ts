@@ -68,6 +68,58 @@ const RestaurantSchema = new Schema<IRestaurant>(
       },
     },
 
+    paymentConnection: {
+      provider: {
+        type: String,
+        enum: ["RAZORPAY_ROUTE"],
+        default: "RAZORPAY_ROUTE",
+      },
+      status: {
+        type: String,
+        enum: ["NOT_CONNECTED", "PENDING", "ACTIVE"],
+        default: "NOT_CONNECTED",
+      },
+      routeAccountId: {
+        type: String,
+        index: true,
+        sparse: true,
+      },
+      stakeholderId: {
+        type: String,
+      },
+      productConfigId: {
+        type: String,
+      },
+      activationStatus: {
+        type: String,
+      },
+      onboardingLink: {
+        type: String,
+      },
+      chargesEnabled: {
+        type: Boolean,
+        default: false,
+      },
+      payoutsEnabled: {
+        type: Boolean,
+        default: false,
+      },
+      requirements: {
+        type: [String],
+        default: [],
+      },
+      lastSubmittedAt: {
+        type: Date,
+      },
+      lastSyncedAt: {
+        type: Date,
+      },
+      metadata: {
+        type: Schema.Types.Mixed,
+        default: {},
+      },
+    },
+
     isActive: {
       type: Boolean,
       default: true,

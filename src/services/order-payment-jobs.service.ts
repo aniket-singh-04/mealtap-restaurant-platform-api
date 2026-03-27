@@ -1,6 +1,7 @@
 import { ENV } from "../config/env";
 import { expireOrderAcceptanceWindowsService } from "./order-core.service";
 import { retryPendingRefundsService } from "./payment-core.service";
+import { processSubscriptionLifecycleJobsService } from "./subscription.service";
 
 let jobsStarted = false;
 let jobsInterval: NodeJS.Timeout | null = null;
@@ -14,6 +15,7 @@ export const startOrderPaymentJobs = () => {
     await Promise.allSettled([
       expireOrderAcceptanceWindowsService(),
       retryPendingRefundsService(),
+      processSubscriptionLifecycleJobsService(),
     ]);
   };
 

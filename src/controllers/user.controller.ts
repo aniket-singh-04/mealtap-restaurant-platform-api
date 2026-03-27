@@ -1,7 +1,9 @@
 import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler";
 import {
+  createUserAvatarUploadUrlService,
   listManagedUsersByRestaurantService,
+  saveUserAvatarService,
   updateOwnAccountService,
   updateManagedUserService,
   type UpdateOwnAccountPayload,
@@ -53,6 +55,32 @@ export const updateOwnAccount = asyncHandler(
       verificationRequired: result.verificationRequired,
       ...(result.targetEmail ? { targetEmail: result.targetEmail } : {}),
       data: result.user,
+    });
+  },
+);
+
+export const createOwnAvatarUploadUrl = asyncHandler(
+  async (
+    req: Request<{}, {}, { fileName: string; contentType: string }>,
+    res: Response,
+  ) => {
+    const data = await createUserAvatarUploadUrlService(req, req.body);
+
+    res.status(200).json({
+      success: true,
+      data,
+    });
+  },
+);
+
+export const saveOwnAvatar = asyncHandler(
+  async (req: Request<{}, {}, { s3Key: string }>, res: Response) => {
+    const data = await saveUserAvatarService(req, req.body);
+
+    res.status(200).json({
+      success: true,
+      message: "Profile image updated successfully.",
+      data,
     });
   },
 );

@@ -1,7 +1,9 @@
 import { Schema, model } from "mongoose";
 import {
+  SubscriptionAccessStatus,
   IRestaurantSubscription,
   SubscriptionBillingCycle,
+  SubscriptionKind,
   SubscriptionPaymentStatus,
   SubscriptionStatus,
 } from "../types/subscriptionTypes";
@@ -24,6 +26,12 @@ const RestaurantSubscriptionSchema = new Schema<IRestaurantSubscription>(
       type: Schema.Types.ObjectId,
       required: true,
       ref: "SubscriptionPlan",
+      index: true,
+    },
+    kind: {
+      type: String,
+      enum: Object.values(SubscriptionKind),
+      required: true,
       index: true,
     },
     subscriptionId: {
@@ -70,6 +78,31 @@ const RestaurantSubscriptionSchema = new Schema<IRestaurantSubscription>(
     cancelledAt: {
       type: Date,
     },
+    trialStartsAt: {
+      type: Date,
+    },
+    trialEndsAt: {
+      type: Date,
+    },
+    graceStartsAt: {
+      type: Date,
+    },
+    graceEndsAt: {
+      type: Date,
+    },
+    lastReminderSentAt: {
+      type: Date,
+    },
+    lastReminderType: {
+      type: String,
+      trim: true,
+    },
+    accessStatus: {
+      type: String,
+      enum: Object.values(SubscriptionAccessStatus),
+      default: SubscriptionAccessStatus.PENDING,
+      index: true,
+    },
     providerPayload: {
       type: Schema.Types.Mixed,
       default: {},
@@ -96,6 +129,8 @@ const RestaurantSubscriptionSchema = new Schema<IRestaurantSubscription>(
 
 RestaurantSubscriptionSchema.index({ restaurantId: 1, createdAt: -1 });
 RestaurantSubscriptionSchema.index({ restaurantId: 1, status: 1 });
+RestaurantSubscriptionSchema.index({ restaurantId: 1, accessStatus: 1 });
+RestaurantSubscriptionSchema.index({ expiryDate: 1, graceEndsAt: 1 });
 
 export const RestaurantSubscriptionModel = model<IRestaurantSubscription>(
   "RestaurantSubscription",

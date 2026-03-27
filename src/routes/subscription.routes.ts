@@ -7,6 +7,7 @@ import {
   getSubscriptionHistory,
   initiateSubscription,
   listSubscriptionPlans,
+  startTrialSubscription,
   subscriptionWebhook,
   verifySubscription,
 } from "../controllers/subscription.controller";
@@ -20,6 +21,12 @@ router.get(
   protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   listSubscriptionPlans,
+);
+router.post(
+  "/trial/start",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  startTrialSubscription,
 );
 router.post(
   "/initiate",

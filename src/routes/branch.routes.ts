@@ -7,6 +7,7 @@ import {
 } from "../controllers/branch.controllers";
 import { authorize } from "../middlewares/authorize";
 import { validate } from "../middlewares/validate";
+import { ensureOperationalRestaurantAccess } from "../middlewares/subscription-access.middleware";
 import { UserRole } from "../types/userType";
 import {
   createBranchSchema,
@@ -23,6 +24,7 @@ router.post(
   "/create-branch",
   protect,
   authorize(UserRole.RESTRO_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(createBranchSchema),
   createBranch,
 );
@@ -32,6 +34,7 @@ router.get(
   "/restaurant/:restaurantId",
   protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(getBranchesByRestaurantSchema),
   getBranchesByRestaurant,
 );
@@ -41,6 +44,7 @@ router.get(
   "/:branchId",
   protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(getBranchByIdSchema),
   getBranchById,
 );
@@ -49,6 +53,7 @@ router.put(
   "/:branchId",
   protect,
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  ensureOperationalRestaurantAccess,
   validate(updateBranchSchema),
   updateBranchById,
 );

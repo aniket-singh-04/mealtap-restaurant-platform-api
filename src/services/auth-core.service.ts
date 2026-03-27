@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import { Types } from "mongoose";
 import { ENV } from "../config/env";
 import { EmailVerificationTokenModel } from "../model/emailVerificationToken.model";
+import { OtpChallengeModel } from "../model/otpChallenge.model";
 import Session from "../model/session.model";
 import { UserModel } from "../model/user.model";
 import { IUser, UserRole, UserStatus } from "../types/userType";
@@ -12,6 +13,7 @@ import { AppError } from "../utils/AppError";
 import { normalizeEmail, sha256, generateOpaqueToken } from "../utils/security";
 import { createManagedUserService } from "./user.service";
 import { sendMail } from "./mail.service";
+import { getSignedReadUrl } from "./s3.service";
 
 type AccessTokenPayload = {
   userId: string;
@@ -31,6 +33,22 @@ const ACCESS_ISSUER = `${ENV.APP_NAME}-access`;
 const REFRESH_ISSUER = `${ENV.APP_NAME}-refresh`;
 
 const getExpiryDate = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+const getOtpExpiryDate = () => new Date(Date.now() + ENV.OTP_TTL_MINUTES * 60 * 1000);
+
+const buildOtpCode = () => `${Math.floor(100000 + Math.random() * 900000)}`;
+
+const maskEmail = (email: string) => {
+  const [localPart, domain] = email.split("@");
+  if (!localPart || !domain) {
+    return email;
+  }
+
+  if (localPart.length <= 2) {
+    return `${localPart[0] ?? "*"}*@${domain}`;
+  }
+
+  return `${localPart[0]}${"*".repeat(Math.max(localPart.length - 2, 1))}${localPart.slice(-1)}@${domain}`;
+};
 
 const normalizeJwtError = (
   error: unknown,
@@ -63,6 +81,95 @@ const getRequestFingerprint = (req: Request) => ({
   ipHash: req.ip ? sha256(req.ip) : undefined,
 });
 
+const sendOtpMail = async (input: {
+  to: string;
+  otp: string;
+  subject: string;
+  introText: string;
+}) => {
+  await sendMail({
+    to: input.to,
+    subject: input.subject,
+    text: `${input.introText}. Your verification code is ${input.otp}. It expires in ${ENV.OTP_TTL_MINUTES} minutes.`,
+    html: `<p>${input.introText}.</p><p><strong>${input.otp}</strong></p><p>This code expires in ${ENV.OTP_TTL_MINUTES} minutes.</p>`,
+  });
+};
+
+const createOtpChallenge = async (input: {
+  userId?: Types.ObjectId;
+  purpose: "REGISTER" | "LOGIN" | "PASSWORD_CHANGE";
+  email: string;
+  pendingUser?: {
+    name: string;
+    email: string;
+    phone?: string;
+    passwordHash: string;
+    role: UserRole;
+    gstNumber?: string;
+  };
+  metadata?: Record<string, unknown>;
+}) => {
+  const otp = buildOtpCode();
+  console.log(otp)
+
+  await OtpChallengeModel.deleteMany({
+    email: input.email,
+    purpose: input.purpose,
+    consumedAt: null,
+  });
+
+  const challenge = await OtpChallengeModel.create({
+    ...(input.userId ? { userId: input.userId } : {}),
+    purpose: input.purpose,
+    email: input.email,
+    codeHash: sha256(otp),
+    expiresAt: getOtpExpiryDate(),
+    ...(input.pendingUser ? { pendingUser: input.pendingUser } : {}),
+    metadata: input.metadata ?? {},
+  });
+
+  return {
+    challenge,
+    otp,
+  };
+};
+
+const consumeOtpChallenge = async (input: {
+  challengeId: string;
+  otp: string;
+  purpose: "REGISTER" | "LOGIN" | "PASSWORD_CHANGE";
+}) => {
+  const challenge = await OtpChallengeModel.findById(input.challengeId);
+
+  if (!challenge || challenge.purpose !== input.purpose) {
+    throw new AppError("OTP challenge not found", 404);
+  }
+
+  if (challenge.consumedAt) {
+    throw new AppError("OTP already used", 400);
+  }
+
+  if (challenge.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("OTP has expired", 400);
+  }
+
+  if ((challenge.attempts ?? 0) >= (challenge.maxAttempts ?? 5)) {
+    throw new AppError("Too many invalid OTP attempts. Request a new code.", 429);
+  }
+
+  challenge.attempts = (challenge.attempts ?? 0) + 1;
+
+  if (challenge.codeHash !== sha256(input.otp.trim())) {
+    await challenge.save();
+    throw new AppError("Invalid OTP", 400);
+  }
+
+  challenge.consumedAt = new Date();
+  await challenge.save();
+
+  return challenge;
+};
+
 const buildAccessPayload = (user: {
   _id: Types.ObjectId;
   role: UserRole;
@@ -88,7 +195,7 @@ const signRefreshToken = (payload: RefreshTokenPayload) =>
     issuer: REFRESH_ISSUER,
   });
 
-export const serializeUser = (user: {
+export const serializeUser = async (user: {
   _id: Types.ObjectId;
   name: string;
   email: string;
@@ -97,6 +204,9 @@ export const serializeUser = (user: {
   restroId?: Types.ObjectId;
   branchIds?: Array<Types.ObjectId | { _id: Types.ObjectId; name?: string }> | null;
   gstNumber?: string;
+  avatar?: {
+    s3Key?: string;
+  };
   emailVerifiedAt?: Date | null;
   status?: UserStatus;
 }) => ({
@@ -113,6 +223,7 @@ export const serializeUser = (user: {
       : { _id: branch._id.toString(), name: branch.name ?? "Branch" },
   ),
   gstNumber: user.gstNumber,
+  imageUrl: user.avatar?.s3Key ? await getSignedReadUrl(user.avatar.s3Key) : "",
   emailVerifiedAt: user.emailVerifiedAt ?? null,
   status: user.status ?? UserStatus.ACTIVE,
 });
@@ -148,7 +259,7 @@ const loadUserForAuthPayload = (userId: string) => UserModel.findById(userId);
 const sendVerificationEmail = async (input: {
   userId: string;
   email: string;
-  purpose: "EMAIL_VERIFICATION" | "ACCOUNT_UPDATE";
+  purpose: "EMAIL_VERIFICATION" | "ACCOUNT_UPDATE" | "PASSWORD_RESET";
   subject: string;
   introText: string;
   pendingName?: string;
@@ -176,7 +287,9 @@ const sendVerificationEmail = async (input: {
       : {}),
   });
 
-  const verificationUrl = `${ENV.APP_BASE_URL}/verify-email?userId=${input.userId}&token=${rawToken}`;
+  const targetPath =
+    input.purpose === "PASSWORD_RESET" ? "/reset-password" : "/verify-email";
+  const verificationUrl = `${ENV.APP_BASE_URL}${targetPath}?userId=${input.userId}&token=${rawToken}`;
 
   await sendMail({
     to: input.email,
@@ -264,27 +377,39 @@ export const registerService = async (payload: IUser) => {
   }
 
   const password = await bcrypt.hash(payload.password, 12);
-
-  const user = await UserModel.create({
-    name: payload.name.trim(),
-    email,
-    phone: payload.phone?.trim(),
-    password,
-    role: payload.role,
-    gstNumber: payload.gstNumber?.trim(),
-    isActive: true,
-    status: UserStatus.ACTIVE,
-  });
-
-  await requestEmailVerificationService(user._id.toString());
-
   return {
-    user: serializeUser(user),
+    ...(await (async () => {
+      const { challenge, otp } = await createOtpChallenge({
+        purpose: "REGISTER",
+        email,
+        pendingUser: {
+          name: payload.name.trim(),
+          email,
+          phone: payload.phone?.trim(),
+          passwordHash: password,
+          role: payload.role,
+          gstNumber: payload.gstNumber?.trim(),
+        },
+      });
+
+      await sendOtpMail({
+        to: email,
+        otp,
+        subject: "Verify your registration",
+        introText: "Use this OTP to finish creating your account",
+      });
+
+      return {
+        challengeId: challenge._id.toString(),
+        maskedEmail: maskEmail(email),
+      };
+    })()),
+    requiresOtp: true,
+    message: `We sent a verification code to ${maskEmail(email)}.`,
   };
 };
 
 export const loginService = async (
-  req: Request,
   email: string | undefined,
   password: string,
   phone?: string,
@@ -324,12 +449,118 @@ export const loginService = async (
 
   user.lastLoginAt = new Date();
   await user.save();
+  return {
+    ...(await (async () => {
+      const { challenge, otp } = await createOtpChallenge({
+        userId: user._id,
+        purpose: "LOGIN",
+        email: user.email,
+        metadata: {
+          via: query.email ? "email" : "phone",
+          query,
+        },
+      });
+
+      await sendOtpMail({
+        to: user.email,
+        otp,
+        subject: "Verify your login",
+        introText: "Use this OTP to complete your sign-in",
+      });
+
+      return {
+        challengeId: challenge._id.toString(),
+        maskedEmail: maskEmail(user.email),
+      };
+    })()),
+    requiresOtp: true,
+    message: `We sent a verification code to ${maskEmail(user.email)}.`,
+  };
+};
+
+export const verifyRegistrationOtpService = async (
+  req: Request,
+  challengeId: string,
+  otp: string,
+) => {
+  const challenge = await consumeOtpChallenge({
+    challengeId,
+    otp,
+    purpose: "REGISTER",
+  });
+
+  const pendingUser = challenge.get("pendingUser") as {
+    name?: string;
+    email?: string;
+    phone?: string;
+    passwordHash?: string;
+    role?: UserRole;
+    gstNumber?: string;
+  } | null;
+
+  if (
+    !pendingUser?.name ||
+    !pendingUser.email ||
+    !pendingUser.passwordHash ||
+    !pendingUser.role
+  ) {
+    throw new AppError("Registration payload is incomplete. Please register again.", 400);
+  }
+
+  await assertUniqueUserEmail(pendingUser.email);
+  await assertUniqueUserPhone(pendingUser.phone?.trim() ?? "");
+
+  const user = await UserModel.create({
+    name: pendingUser.name.trim(),
+    email: pendingUser.email,
+    phone: pendingUser.phone?.trim(),
+    password: pendingUser.passwordHash,
+    role: pendingUser.role,
+    gstNumber: pendingUser.gstNumber?.trim(),
+    isActive: true,
+    status: UserStatus.ACTIVE,
+  });
+
+  await requestEmailVerificationService(user._id.toString());
 
   const sessionPair = await createSessionPair(req, user);
 
   return {
     ...sessionPair,
-    user: serializeUser(user),
+    user: await serializeUser(user),
+  };
+};
+
+export const verifyLoginOtpService = async (
+  req: Request,
+  challengeId: string,
+  otp: string,
+) => {
+  const challenge = await consumeOtpChallenge({
+    challengeId,
+    otp,
+    purpose: "LOGIN",
+  });
+
+  const userId = challenge.userId?.toString();
+  if (!userId) {
+    throw new AppError("Login challenge is invalid", 400);
+  }
+
+  const user = await UserModel.findById(userId).populate({
+    path: "branchIds",
+    select: "name _id",
+  });
+
+  if (!user || !user.isActive || user.status === UserStatus.DISABLED) {
+    throw new AppError("Account is disabled", 403);
+  }
+
+  const sessionPair = await createSessionPair(req, user);
+
+  return {
+    ...sessionPair,
+    user: await serializeUser(user),
   };
 };
 
@@ -374,7 +605,7 @@ export const refreshSessionService = async (refreshToken: string) => {
   return {
     accessToken: signAccessToken(buildAccessPayload(user, session._id.toString())),
     refreshToken: nextRefreshToken,
-    user: serializeUser(user),
+    user: await serializeUser(user),
   };
 };
 
@@ -388,7 +619,7 @@ export const authMeService = async (accessToken: string) => {
     throw new AppError("Unauthorized", 401);
   }
 
-  return serializeUser(user);
+  return await serializeUser(user);
 };
 
 export const logoutService = async (token: string, isRefreshToken = false) => {
@@ -482,7 +713,16 @@ export const confirmEmailVerificationService = async (userId: string, token: str
     throw new AppError("User not found", 404);
   }
 
-  if (verification.get("purpose") === "ACCOUNT_UPDATE") {
+  const purpose = verification.get("purpose") as
+    | "EMAIL_VERIFICATION"
+    | "ACCOUNT_UPDATE"
+    | "PASSWORD_RESET";
+
+  if (purpose === "PASSWORD_RESET") {
+    throw new AppError("Use the reset-password flow to apply this token", 400);
+  }
+
+  if (purpose === "ACCOUNT_UPDATE") {
     const nextEmail = verification.get("pendingEmail") as string | undefined;
     const nextPhone = verification.get("pendingPhone") as string | undefined;
 
@@ -511,7 +751,7 @@ export const confirmEmailVerificationService = async (userId: string, token: str
 
     return {
       message: "Your account changes have been verified and applied.",
-      user: serializeUser(user),
+      user: await serializeUser(user),
       action: "ACCOUNT_UPDATE",
     };
   }
@@ -521,8 +761,160 @@ export const confirmEmailVerificationService = async (userId: string, token: str
 
   return {
     message: "Email verified.",
-    user: serializeUser(user),
+    user: await serializeUser(user),
     action: "EMAIL_VERIFICATION",
+  };
+};
+
+export const requestPasswordResetService = async (payload: {
+  email?: string;
+  phone?: string;
+}) => {
+  const email = payload.email?.trim() ? normalizeEmail(payload.email) : undefined;
+  const phone = payload.phone?.trim() || undefined;
+
+  if (!email && !phone) {
+    throw new AppError("Email or phone is required", 400);
+  }
+
+  const user = await UserModel.findOne({
+    ...(email ? { email } : {}),
+    ...(phone ? { phone } : {}),
+  });
+
+  if (!user) {
+    throw new AppError("We could not find an account for the provided details", 404);
+  }
+
+  await sendVerificationEmail({
+    userId: user._id.toString(),
+    email: user.email,
+    purpose: "PASSWORD_RESET",
+    subject: "Reset your password",
+    introText: "Reset your password by opening this secure link",
+  });
+
+  return {
+    message: `We sent a password reset link to ${maskEmail(user.email)}.`,
+    maskedEmail: maskEmail(user.email),
+  };
+};
+
+export const resetPasswordWithTokenService = async (input: {
+  userId: string;
+  token: string;
+  password: string;
+}) => {
+  if (!Types.ObjectId.isValid(input.userId)) {
+    throw new AppError("Invalid userId", 400);
+  }
+
+  if (input.password.trim().length < 6) {
+    throw new AppError("Password must be at least 6 characters", 400);
+  }
+
+  const verification = await EmailVerificationTokenModel.findOne({
+    userId: input.userId,
+    tokenHash: sha256(input.token),
+    consumedAt: null,
+    purpose: "PASSWORD_RESET",
+  });
+
+  if (!verification || verification.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("Reset token is invalid or expired", 400);
+  }
+
+  const user = await UserModel.findById(input.userId).select("+password");
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  user.password = await bcrypt.hash(input.password, 12);
+  await user.save();
+
+  verification.consumedAt = new Date();
+  await verification.save();
+
+  await Session.updateMany(
+    {
+      userId: user._id,
+      revokedAt: null,
+    },
+    {
+      $set: { revokedAt: new Date() },
+    },
+  );
+
+  return {
+    message: "Password reset successful. Please sign in again.",
+  };
+};
+
+export const requestPasswordChangeOtpService = async (userId: string) => {
+  if (!Types.ObjectId.isValid(userId)) {
+    throw new AppError("Invalid userId", 400);
+  }
+
+  const user = await UserModel.findById(userId);
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  const { challenge, otp } = await createOtpChallenge({
+    userId: user._id,
+    purpose: "PASSWORD_CHANGE",
+    email: user.email,
+  });
+
+  await sendOtpMail({
+    to: user.email,
+    otp,
+    subject: "Verify your password change",
+    introText: "Use this OTP to confirm your password change request",
+  });
+
+  return {
+    challengeId: challenge._id.toString(),
+    maskedEmail: maskEmail(user.email),
+    message: `We sent a verification code to ${maskEmail(user.email)}.`,
+  };
+};
+
+export const confirmPasswordChangeOtpService = async (input: {
+  userId: string;
+  challengeId: string;
+  otp: string;
+  newPassword: string;
+}) => {
+  if (!Types.ObjectId.isValid(input.userId)) {
+    throw new AppError("Invalid userId", 400);
+  }
+
+  if (input.newPassword.trim().length < 6) {
+    throw new AppError("Password must be at least 6 characters", 400);
+  }
+
+  const challenge = await consumeOtpChallenge({
+    challengeId: input.challengeId,
+    otp: input.otp,
+    purpose: "PASSWORD_CHANGE",
+  });
+
+  if (challenge.userId?.toString() !== input.userId) {
+    throw new AppError("OTP challenge does not belong to this user", 403);
+  }
+
+  const user = await UserModel.findById(input.userId).select("+password");
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  user.password = await bcrypt.hash(input.newPassword, 12);
+  await user.save();
+
+  return {
+    message: "Password updated successfully.",
+    user: await serializeUser(user),
   };
 };
 

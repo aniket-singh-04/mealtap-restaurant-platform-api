@@ -14,6 +14,11 @@ import {
   sha256,
 } from "../utils/security";
 import { sendMail } from "./mail.service";
+import {
+  deleteStoredObject,
+  getSignedReadUrl,
+  getSignedUploadUrl,
+} from "./s3.service";
 
 const MANAGED_ROLES = [UserRole.BRANCH_OWNER, UserRole.STAFF] as const;
 type ManagedRole = (typeof MANAGED_ROLES)[number];
@@ -56,7 +61,6 @@ export interface UpdateOwnAccountPayload {
   name?: string;
   email?: string;
   phone?: string;
-  password?: string;
 }
 
 export interface UpdateOwnAccountResult {
@@ -72,6 +76,7 @@ export interface UpdateOwnAccountResult {
     restroId: string | null;
     branchIds: { _id: string; name: string }[];
     gstNumber?: string;
+    imageUrl?: string;
     emailVerifiedAt?: Date | null;
     status?: string;
   };
@@ -180,7 +185,7 @@ const assertManagedUserCreationAccess = (
   throw new AppError("Forbidden", 403);
 };
 
-const serializeAuthenticatedUser = (user: {
+const serializeAuthenticatedUser = async (user: {
   _id: Types.ObjectId;
   name: string;
   email: string;
@@ -189,6 +194,9 @@ const serializeAuthenticatedUser = (user: {
   restroId?: Types.ObjectId;
   branchIds?: Array<Types.ObjectId | { _id: Types.ObjectId; name?: string }> | null;
   gstNumber?: string;
+  avatar?: {
+    s3Key?: string;
+  };
   emailVerifiedAt?: Date | null;
   status?: string;
 }) => ({
@@ -205,6 +213,7 @@ const serializeAuthenticatedUser = (user: {
       : { _id: branch._id.toString(), name: branch.name ?? "Branch" },
   ),
   gstNumber: user.gstNumber,
+  imageUrl: user.avatar?.s3Key ? await getSignedReadUrl(user.avatar.s3Key) : "",
   emailVerifiedAt: user.emailVerifiedAt ?? null,
   status: user.status,
 });
@@ -216,7 +225,6 @@ const requestOwnAccountUpdateVerification = async (
     name?: string;
     email?: string;
     phone?: string;
-    passwordHash?: string;
   },
 ) => {
   const rawToken = generateOpaqueToken(24);
@@ -236,9 +244,6 @@ const requestOwnAccountUpdateVerification = async (
     ...(pendingChanges.name !== undefined ? { pendingName: pendingChanges.name } : {}),
     ...(pendingChanges.email !== undefined ? { pendingEmail: pendingChanges.email } : {}),
     ...(pendingChanges.phone !== undefined ? { pendingPhone: pendingChanges.phone } : {}),
-    ...(pendingChanges.passwordHash !== undefined
-      ? { pendingPasswordHash: pendingChanges.passwordHash }
-      : {}),
   });
 
   const verificationUrl = `${ENV.APP_BASE_URL}/verify-email?userId=${userId}&token=${rawToken}`;
@@ -558,11 +563,6 @@ export const updateOwnAccountService = async (
   const nextName = payload.name !== undefined ? normalizeName(payload.name) : undefined;
   const nextEmail = payload.email !== undefined ? normalizeEmail(payload.email) : undefined;
   const nextPhone = payload.phone !== undefined ? normalizePhone(payload.phone) : undefined;
-  const nextPassword = payload.password?.trim() ? payload.password : undefined;
-
-  if (nextPassword) {
-    validatePasswordStrength(nextPassword);
-  }
   if (nextEmail && nextEmail !== user.email) {
     await ensureUserEmailAvailable(nextEmail, currentUserId);
   }
@@ -578,8 +578,7 @@ export const updateOwnAccountService = async (
     updateData.phone = nextPhone;
   }
 
-  const hasSensitiveChanges =
-    (nextEmail !== undefined && nextEmail !== user.email) || Boolean(nextPassword);
+  const hasSensitiveChanges = nextEmail !== undefined && nextEmail !== user.email;
 
   if (!hasSensitiveChanges) {
     if (!Object.keys(updateData).length) {
@@ -601,7 +600,7 @@ export const updateOwnAccountService = async (
     return {
       verificationRequired: false,
       message: "Your profile was updated successfully.",
-      user: serializeAuthenticatedUser(updatedUser),
+      user: await serializeAuthenticatedUser(updatedUser),
     };
   }
 
@@ -609,13 +608,75 @@ export const updateOwnAccountService = async (
     ...(nextName !== undefined ? { name: nextName } : {}),
     ...(nextEmail !== undefined && nextEmail !== user.email ? { email: nextEmail } : {}),
     ...(nextPhone !== undefined ? { phone: nextPhone } : {}),
-    ...(nextPassword ? { passwordHash: await bcrypt.hash(nextPassword, 12) } : {}),
   });
 
   return {
     verificationRequired: true,
     message: `We sent a verification link to ${targetEmail}. Open that email to finish updating your account.`,
-    user: serializeAuthenticatedUser(user),
+    user: await serializeAuthenticatedUser(user),
     targetEmail,
   };
+};
+
+export const createUserAvatarUploadUrlService = async (
+  req: Request,
+  input: {
+    fileName: string;
+    contentType: string;
+  },
+) => {
+  const currentUserId = req.user?._id?.toString();
+  if (!currentUserId) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (!input.contentType.trim().startsWith("image/")) {
+    throw new AppError("Only image uploads are allowed.", 400);
+  }
+
+  const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9.\-_]/g, "-");
+  const key = `users/${currentUserId}/avatar/${Date.now()}-${sanitizedFileName}`;
+
+  return getSignedUploadUrl({
+    key,
+    contentType: input.contentType,
+  });
+};
+
+export const saveUserAvatarService = async (
+  req: Request,
+  input: {
+    s3Key: string;
+  },
+) => {
+  const currentUserId = req.user?._id?.toString();
+  if (!currentUserId) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (!input.s3Key.trim()) {
+    throw new AppError("s3Key is required", 400);
+  }
+
+  const user = await UserModel.findById(currentUserId).populate({
+    path: "branchIds",
+    select: "name _id",
+  });
+
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  const previousKey = user.avatar?.s3Key?.trim();
+  user.avatar = {
+    s3Key: input.s3Key.trim(),
+    updatedAt: new Date(),
+  };
+  await user.save();
+
+  if (previousKey && previousKey !== input.s3Key.trim()) {
+    await deleteStoredObject(previousKey).catch(() => undefined);
+  }
+
+  return await serializeAuthenticatedUser(user);
 };

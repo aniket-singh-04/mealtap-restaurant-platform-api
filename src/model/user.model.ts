@@ -3,6 +3,22 @@ import { IUser, UserRole, UserStatus } from "../types/userType";
 
 export type UserType = IUser & { _id: Types.ObjectId };
 
+const UserAvatarSchema = new Schema(
+  {
+    s3Key: {
+      type: String,
+      trim: true,
+    },
+    updatedAt: {
+      type: Date,
+      default: null,
+    },
+  },
+  {
+    _id: false,
+  },
+);
+
 const UserSchema = new Schema<IUser>(
   {
     name: {
@@ -69,6 +85,14 @@ const UserSchema = new Schema<IUser>(
     isActive: {
       type: Boolean,
       default: true,
+    },
+
+    avatar: {
+      type: UserAvatarSchema,
+      default: () => ({
+        s3Key: "",
+        updatedAt: null,
+      }),
     },
 
     emailVerifiedAt: {

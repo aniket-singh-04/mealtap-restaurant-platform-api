@@ -13,6 +13,7 @@ export enum OrderSource {
 export enum PaymentCollectionMode {
   ONLINE_ADVANCE = "ONLINE_ADVANCE",
   CASH_CONFIRMED_BY_STAFF = "CASH_CONFIRMED_BY_STAFF",
+  SETTLE_ON_READY = "SETTLE_ON_READY",
 }
 
 export enum OrderStatus {
@@ -79,6 +80,7 @@ export interface OrderPaymentSnapshot {
   settlementStatus: PaymentStatus;
   cashConfirmedBy?: Types.ObjectId;
   cashConfirmedAt?: Date;
+  readyForSettlement?: boolean;
 }
 
 export interface IOrder {

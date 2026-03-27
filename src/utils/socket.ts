@@ -12,6 +12,10 @@ export const emitToBranch = (branchId: string, event: string, payload: unknown) 
   io?.to(`branch:${branchId}`).emit(event, payload);
 };
 
+export const emitToRestaurant = (restaurantId: string, event: string, payload: unknown) => {
+  io?.to(`restaurant:${restaurantId}`).emit(event, payload);
+};
+
 export const emitToOrder = (orderId: string, event: string, payload: unknown) => {
   io?.to(`order:${orderId}`).emit(event, payload);
 };

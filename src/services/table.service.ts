@@ -7,6 +7,7 @@ import { RestaurantModel } from "../model/restaurant.model";
 import { TableModel, TableStatus } from "../model/table.model";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
+import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
 
 type CreateTablePayload = {
   tableNumber: string;
@@ -281,6 +282,8 @@ export const getQrContextService = async (publicQrId: string) => {
   if (!restaurant || !restaurant.isActive) {
     throw new AppError("Restaurant not available.", 404);
   }
+
+  await assertRestaurantOperationalSubscriptionAccessService(restaurant._id);
 
   const menuVersion = menus.reduce((latestVersion, menu) => {
     const nextVersion =

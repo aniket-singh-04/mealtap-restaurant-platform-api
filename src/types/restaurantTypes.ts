@@ -14,6 +14,21 @@ export interface IRestaurant {
     orderCancellationWindowSec?: number;
     orderAcceptanceWindowSec?: number;
   };
+  paymentConnection?: {
+    provider?: "RAZORPAY_ROUTE";
+    status?: "NOT_CONNECTED" | "PENDING" | "ACTIVE";
+    routeAccountId?: string;
+    stakeholderId?: string;
+    productConfigId?: string;
+    activationStatus?: string;
+    onboardingLink?: string;
+    chargesEnabled?: boolean;
+    payoutsEnabled?: boolean;
+    requirements?: string[];
+    lastSubmittedAt?: Date;
+    lastSyncedAt?: Date;
+    metadata?: Record<string, unknown>;
+  };
   isActive?: boolean;
   isVerified?: boolean;
   createdAt?: Date;

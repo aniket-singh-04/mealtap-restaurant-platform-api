@@ -42,6 +42,10 @@ export interface IUser {
   branchIds?: Types.ObjectId[] | null;
   createdBy?: Types.ObjectId;
   isActive?: boolean;
+  avatar?: {
+    s3Key?: string;
+    updatedAt?: Date | null;
+  };
   emailVerifiedAt?: Date | null;
   lastLoginAt?: Date | null;
   createdAt?: Date;

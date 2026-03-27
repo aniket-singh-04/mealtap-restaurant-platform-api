@@ -22,7 +22,7 @@ const EmailVerificationTokenSchema = new Schema(
     },
     purpose: {
       type: String,
-      enum: ["EMAIL_VERIFICATION", "ACCOUNT_UPDATE"],
+      enum: ["EMAIL_VERIFICATION", "ACCOUNT_UPDATE", "PASSWORD_RESET"],
       default: "EMAIL_VERIFICATION",
       index: true,
     },

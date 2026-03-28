@@ -28,6 +28,7 @@ import { setSocketServer } from "./src/utils/socket";
 
 type RequestWithRequestId = Request & {
   requestId?: string;
+  rawBody?: string;
 };
 
 const app: Application = express();
@@ -57,7 +58,7 @@ app.use(
   express.json({
     limit: "1mb",
     verify: (req, _res, buffer) => {
-      req.rawBody = buffer.toString("utf8");
+      (req as RequestWithRequestId).rawBody = buffer.toString("utf8");
     },
   }),
 );

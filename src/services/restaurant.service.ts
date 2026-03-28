@@ -147,7 +147,7 @@ const razorpayRouteRequest = async <T,>(
   body?: Record<string, unknown>,
 ) => {
   assertRouteKeysConfigured();
-
+console.log(body)
   const response = await fetch(`https://api.razorpay.com${path}`, {
     method,
     headers: {
@@ -156,7 +156,7 @@ const razorpayRouteRequest = async <T,>(
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-
+console.log(response)
   if (!response.ok) {
     throw await mapRouteApiError(response);
   }
@@ -402,11 +402,13 @@ const createLinkedAccountForRestaurant = async (
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
 ) => {
+  console.log(restaurant._id.toString().slice(-20))
+  console.log(restaurant._id)
   const account = await razorpayRouteRequest<{ id: string }>("POST", "/v2/accounts", {
     type: "route",
     email: restaurant.supportEmail,
     phone: restaurant.supportPhone,
-    reference_id: restaurant._id.toString().slice(-20),
+    reference_id: `r_${Date.now().toString().slice(-10)}`,
     legal_business_name: restaurant.legalName || restaurant.name,
     customer_facing_business_name:
       payload.customerFacingBusinessName?.trim() || restaurant.name,
@@ -435,7 +437,7 @@ const createLinkedAccountForRestaurant = async (
         : {}),
     },
   });
-
+  // console.log(account)
   return account.id;
 };
 
@@ -567,10 +569,10 @@ export const startRestaurantPaymentConnectionService = async (
   }
 
   const routeAccountId =
-    restaurant.paymentConnection?.routeAccountId ||
-    (await createLinkedAccountForRestaurant(restaurant, payload));
-
-  const stakeholderId =
+  restaurant.paymentConnection?.routeAccountId ||
+  (await createLinkedAccountForRestaurant(restaurant, payload));
+  console.log(routeAccountId)
+    const stakeholderId =
     restaurant.paymentConnection?.stakeholderId ||
     (await createStakeholderForRestaurant(routeAccountId, payload));
 

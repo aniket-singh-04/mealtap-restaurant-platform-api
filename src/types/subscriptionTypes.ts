@@ -72,6 +72,13 @@ export interface IRestaurantSubscription {
   lastReminderSentAt?: Date;
   lastReminderType?: string;
   accessStatus?: SubscriptionAccessStatus;
+  adminOverride?: {
+    mode: "NONE" | "FORCED_ACTIVE" | "FORCED_BLOCKED";
+    effectiveUntil?: Date | null;
+    reason?: string;
+    updatedByAdminId?: Types.ObjectId | null;
+    updatedAt?: Date | null;
+  };
   providerPayload?: Record<string, unknown>;
   planSnapshot: {
     code: string;

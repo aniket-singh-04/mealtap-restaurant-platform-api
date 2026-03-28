@@ -1,5 +1,5 @@
 import Razorpay from "razorpay";
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 import crypto, { randomUUID } from "crypto";
 import { Types } from "mongoose";
 import { ENV } from "../config/env";
@@ -583,25 +583,26 @@ export const markPaymentFailedService = async (input: {
   return attempt;
 };
 
-const createOrGetRefundRecord = async (input: {
+export const createOrGetRefundRecordService = async (input: {
   paymentAttemptId: string;
   actorType: "admin" | "customer" | "staff" | "system";
   actorId?: Types.ObjectId;
   idempotencyKey: string;
   reason?: string;
+  session?: ClientSession;
 }) => {
   const existingRefund = await RefundModel.findOne({
     $or: [
       { paymentAttemptId: input.paymentAttemptId },
       { idempotencyKey: input.idempotencyKey },
     ],
-  });
+  }).session(input.session ?? null);
 
   if (existingRefund) {
     return existingRefund;
   }
 
-  const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
+  const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId).session(input.session ?? null);
   if (!attempt) {
     throw new AppError("Payment attempt not found", 404);
   }
@@ -610,7 +611,7 @@ const createOrGetRefundRecord = async (input: {
     throw new AppError("Only captured payments can be refunded", 400);
   }
 
-  return RefundModel.create({
+  const payload = {
     paymentAttemptId: attempt._id,
     orderId: attempt.orderId,
     provider: attempt.provider,
@@ -622,7 +623,14 @@ const createOrGetRefundRecord = async (input: {
     initiatedByActorId: input.actorId,
     reason: input.reason,
     nextRetryAt: new Date(),
-  });
+  };
+
+  if (input.session) {
+    const [created] = await RefundModel.create([payload], { session: input.session });
+    return created;
+  }
+
+  return RefundModel.create(payload);
 };
 
 export const processRefundByIdService = async (refundId: string) => {
@@ -706,13 +714,16 @@ export const queueRefundsForCancelledOrderService = async (input: {
 
   const refunds = await Promise.all(
     attempts.map(async (attempt) => {
-      const refund = await createOrGetRefundRecord({
+      const refund = await createOrGetRefundRecordService({
         paymentAttemptId: attempt._id.toString(),
         actorType: input.actorType,
         actorId: input.actorId,
         idempotencyKey: `refund_${attempt._id.toString()}`,
         reason: input.reason,
       });
+      if (!refund) {
+        throw new AppError("Refund record could not be created", 500);
+      }
 
       return processRefundByIdService(refund._id.toString()).catch(() => refund);
     }),
@@ -732,7 +743,10 @@ export const refundPaymentService = async (input: {
   idempotencyKey: string;
   reason?: string;
 }) => {
-  const refund = await createOrGetRefundRecord(input);
+  const refund = await createOrGetRefundRecordService(input);
+  if (!refund) {
+    throw new AppError("Refund record could not be created", 500);
+  }
   return processRefundByIdService(refund._id.toString());
 };
 

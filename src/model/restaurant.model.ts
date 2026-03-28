@@ -120,6 +120,50 @@ const RestaurantSchema = new Schema<IRestaurant>(
       },
     },
 
+    platformReview: {
+      status: {
+        type: String,
+        enum: ["PENDING", "APPROVED", "REJECTED"],
+        default: "PENDING",
+        index: true,
+      },
+      reason: {
+        type: String,
+        trim: true,
+      },
+      reviewedByAdminId: {
+        type: Schema.Types.ObjectId,
+        ref: "Admin",
+        default: null,
+      },
+      reviewedAt: {
+        type: Date,
+        default: null,
+      },
+    },
+
+    platformSuspension: {
+      status: {
+        type: String,
+        enum: ["ACTIVE", "SUSPENDED"],
+        default: "ACTIVE",
+        index: true,
+      },
+      reason: {
+        type: String,
+        trim: true,
+      },
+      updatedByAdminId: {
+        type: Schema.Types.ObjectId,
+        ref: "Admin",
+        default: null,
+      },
+      updatedAt: {
+        type: Date,
+        default: null,
+      },
+    },
+
     isActive: {
       type: Boolean,
       default: true,
@@ -139,6 +183,7 @@ const RestaurantSchema = new Schema<IRestaurant>(
 );
 
 RestaurantSchema.index({ ownerUserIds: 1, isActive: 1 });
+RestaurantSchema.index({ "platformReview.status": 1, "platformSuspension.status": 1 });
 
 /**
  * Model Export

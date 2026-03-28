@@ -429,7 +429,12 @@ export const loginService = async (
   if (!user) {
     throw new AppError("Invalid credentials", 401);
   }
-  if (!user.isActive || user.status === UserStatus.DISABLED) {
+  if (
+    !user.isActive ||
+    user.status === UserStatus.DISABLED ||
+    user.deletedAt ||
+    user.blockedAt
+  ) {
     throw new AppError("Account is disabled", 403);
   }
 
@@ -552,7 +557,13 @@ export const verifyLoginOtpService = async (
     select: "name _id",
   });
 
-  if (!user || !user.isActive || user.status === UserStatus.DISABLED) {
+  if (
+    !user ||
+    !user.isActive ||
+    user.status === UserStatus.DISABLED ||
+    user.deletedAt ||
+    user.blockedAt
+  ) {
     throw new AppError("Account is disabled", 403);
   }
 
@@ -586,7 +597,7 @@ export const refreshSessionService = async (refreshToken: string) => {
     path: "branchIds",
     select: "name _id",
   });
-  if (!user || !user.isActive) {
+  if (!user || !user.isActive || user.deletedAt || user.blockedAt) {
     throw new AppError("User not found", 401);
   }
 
@@ -615,7 +626,7 @@ export const authMeService = async (accessToken: string) => {
     .select("-password")
     .populate({ path: "branchIds", select: "name _id" });
 
-  if (!user || !user.isActive) {
+  if (!user || !user.isActive || user.deletedAt || user.blockedAt) {
     throw new AppError("Unauthorized", 401);
   }
 

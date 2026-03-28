@@ -1,4 +1,5 @@
 import type { Types } from "mongoose";
+import type { AdminRole } from "./admin.types";
 import type { UserRole } from "./userType";
 
 declare global {
@@ -15,6 +16,12 @@ declare global {
     }
     interface Request {
       user?: AuthUser;
+      admin?: {
+        _id: Types.ObjectId;
+        email: string;
+        role: AdminRole;
+        isActive: boolean;
+      };
       requestId?: string;
       csrfToken?: string;
       rawBody?: string;

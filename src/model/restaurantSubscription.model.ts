@@ -103,6 +103,30 @@ const RestaurantSubscriptionSchema = new Schema<IRestaurantSubscription>(
       default: SubscriptionAccessStatus.PENDING,
       index: true,
     },
+    adminOverride: {
+      mode: {
+        type: String,
+        enum: ["NONE", "FORCED_ACTIVE", "FORCED_BLOCKED"],
+        default: "NONE",
+      },
+      effectiveUntil: {
+        type: Date,
+        default: null,
+      },
+      reason: {
+        type: String,
+        trim: true,
+      },
+      updatedByAdminId: {
+        type: Schema.Types.ObjectId,
+        ref: "Admin",
+        default: null,
+      },
+      updatedAt: {
+        type: Date,
+        default: null,
+      },
+    },
     providerPayload: {
       type: Schema.Types.Mixed,
       default: {},
@@ -131,6 +155,7 @@ RestaurantSubscriptionSchema.index({ restaurantId: 1, createdAt: -1 });
 RestaurantSubscriptionSchema.index({ restaurantId: 1, status: 1 });
 RestaurantSubscriptionSchema.index({ restaurantId: 1, accessStatus: 1 });
 RestaurantSubscriptionSchema.index({ expiryDate: 1, graceEndsAt: 1 });
+RestaurantSubscriptionSchema.index({ "adminOverride.mode": 1, "adminOverride.effectiveUntil": 1 });
 
 export const RestaurantSubscriptionModel = model<IRestaurantSubscription>(
   "RestaurantSubscription",

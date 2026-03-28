@@ -96,9 +96,34 @@ const getEffectiveExpiryDate = (subscription: any) =>
   subscription.startDate ??
   null;
 
-const computeAccessStatus = (subscription: any, now = new Date()) => {
+const getActiveAdminOverride = (subscription: any, now = new Date()) => {
+  const override = subscription?.adminOverride;
+  if (!override || override.mode === "NONE") {
+    return null;
+  }
+
+  if (
+    override.effectiveUntil &&
+    new Date(override.effectiveUntil).getTime() <= now.getTime()
+  ) {
+    return null;
+  }
+
+  return override;
+};
+
+export const computeSubscriptionAccessStatus = (subscription: any, now = new Date()) => {
   if (!subscription) {
     return SubscriptionAccessStatus.BLOCKED;
+  }
+
+  const override = getActiveAdminOverride(subscription, now);
+  if (override?.mode === "FORCED_BLOCKED") {
+    return SubscriptionAccessStatus.BLOCKED;
+  }
+
+  if (override?.mode === "FORCED_ACTIVE") {
+    return override.effectiveUntil ? SubscriptionAccessStatus.GRACE : SubscriptionAccessStatus.ACTIVE;
   }
 
   if (subscription.status === SubscriptionStatus.PENDING) {
@@ -137,7 +162,7 @@ const syncSubscriptionState = (subscription: any, now = new Date()) => {
     subscription.status = SubscriptionStatus.EXPIRED;
   }
 
-  subscription.accessStatus = computeAccessStatus(subscription, now);
+  subscription.accessStatus = computeSubscriptionAccessStatus(subscription, now);
   return subscription;
 };
 
@@ -147,7 +172,7 @@ const serializeSubscription = (subscription: any) => ({
   restaurantId: subscription.restaurantId?.toString?.() ?? subscription.restaurantId,
   ownerUserId: subscription.ownerUserId?.toString?.() ?? subscription.ownerUserId,
   planId: subscription.planId?.toString?.() ?? subscription.planId,
-  accessStatus: computeAccessStatus(subscription),
+  accessStatus: computeSubscriptionAccessStatus(subscription),
 });
 
 const assertSubscriptionAccess = (actor: Express.AuthUser | undefined) => {

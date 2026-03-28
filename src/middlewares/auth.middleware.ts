@@ -25,7 +25,7 @@ export const protect = async (
     const payload = verifyAccessToken(token);
 
     const user = await UserModel.findById(payload.userId);
-    if (!user) {
+    if (!user || user.deletedAt || user.blockedAt) {
       return next(new AppError("User no longer exists", 401));
     }
 

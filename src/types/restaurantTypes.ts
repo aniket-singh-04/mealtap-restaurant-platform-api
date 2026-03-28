@@ -29,6 +29,18 @@ export interface IRestaurant {
     lastSyncedAt?: Date;
     metadata?: Record<string, unknown>;
   };
+  platformReview?: {
+    status?: "PENDING" | "APPROVED" | "REJECTED";
+    reason?: string;
+    reviewedByAdminId?: Types.ObjectId | null;
+    reviewedAt?: Date | null;
+  };
+  platformSuspension?: {
+    status?: "ACTIVE" | "SUSPENDED";
+    reason?: string;
+    updatedByAdminId?: Types.ObjectId | null;
+    updatedAt?: Date | null;
+  };
   isActive?: boolean;
   isVerified?: boolean;
   createdAt?: Date;

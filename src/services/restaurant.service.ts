@@ -8,6 +8,12 @@ import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import { normalizeEmail } from "../utils/security";
 
+const getPlatformReviewStatus = (restaurant: Partial<IRestaurant> | null | undefined) =>
+  restaurant?.platformReview?.status ?? "APPROVED";
+
+const getPlatformSuspensionStatus = (restaurant: Partial<IRestaurant> | null | undefined) =>
+  restaurant?.platformSuspension?.status ?? "ACTIVE";
+
 type RestaurantPaymentConnectionOnboardingPayload = {
   businessType: string;
   businessCategory: string;
@@ -147,7 +153,7 @@ const razorpayRouteRequest = async <T,>(
   body?: Record<string, unknown>,
 ) => {
   assertRouteKeysConfigured();
-console.log(body)
+
   const response = await fetch(`https://api.razorpay.com${path}`, {
     method,
     headers: {
@@ -231,6 +237,35 @@ const assertRestaurantAccess = (req: Request, restaurantId: string) => {
   }
 };
 
+export const assertRestaurantPlatformOperationalService = async (
+  restaurantId: string | Types.ObjectId,
+) => {
+  const restaurant = await RestaurantModel.findById(restaurantId).lean();
+  if (!restaurant) {
+    throw new AppError("Restaurant not found.", 404);
+  }
+
+  if (getPlatformReviewStatus(restaurant) === "REJECTED") {
+    throw new AppError(
+      "This restaurant has been rejected by the platform and cannot perform operational changes.",
+      403,
+    );
+  }
+
+  if (getPlatformSuspensionStatus(restaurant) === "SUSPENDED") {
+    throw new AppError(
+      "This restaurant has been suspended by the platform and cannot perform operational changes.",
+      403,
+    );
+  }
+
+  if (restaurant.isActive === false) {
+    throw new AppError("This restaurant is inactive.", 403);
+  }
+
+  return restaurant;
+};
+
 const assertRestaurantUniqueness = async (
   payload: Partial<IRestaurant>,
   excludeRestaurantId?: string,
@@ -292,6 +327,18 @@ export const createRestaurantService = async (req: Request, payload: IRestaurant
     isActive: restaurantPayload.isActive ?? true,
     isVerified: restaurantPayload.isVerified ?? false,
     ownerUserIds: [req.user._id],
+    platformReview: {
+      status: "PENDING",
+      reason: "",
+      reviewedByAdminId: null,
+      reviewedAt: null,
+    },
+    platformSuspension: {
+      status: "ACTIVE",
+      reason: "",
+      updatedByAdminId: null,
+      updatedAt: null,
+    },
   });
 
   await UserModel.findByIdAndUpdate(
@@ -402,8 +449,6 @@ const createLinkedAccountForRestaurant = async (
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
 ) => {
-  console.log(restaurant._id.toString().slice(-20))
-  console.log(restaurant._id)
   const account = await razorpayRouteRequest<{ id: string }>("POST", "/v2/accounts", {
     type: "route",
     email: restaurant.supportEmail,
@@ -437,7 +482,7 @@ const createLinkedAccountForRestaurant = async (
         : {}),
     },
   });
-  // console.log(account)
+
   return account.id;
 };
 

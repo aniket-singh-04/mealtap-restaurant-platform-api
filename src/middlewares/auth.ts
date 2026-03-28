@@ -15,7 +15,7 @@ export default async function checkAuth(
     const { userId } = verifyAccessToken(authHeader.slice("Bearer ".length));
 
     const user = await UserModel.findOne({ _id: userId }).lean();
-    if (!user) {
+    if (!user || user.deletedAt || user.blockedAt) {
       return next(new AppError("Unauthorized", 401));
     }
 

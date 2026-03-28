@@ -14,6 +14,7 @@ import { globalErrorHandler } from "./src/middlewares/error.middleware";
 import checkAuth from "./src/middlewares/auth";
 import { verifyAccessToken } from "./src/services/auth-core.service";
 import analyticsRoutes from "./src/routes/analytics.routes";
+import adminRoutes from "./src/routes/admin/index.routes";
 import authRoutes from "./src/routes/auth.routes";
 import branchRoutes from "./src/routes/branch.routes";
 import menuRoutes from "./src/routes/menu.routes";
@@ -132,6 +133,8 @@ io.on("connection", (socket) => {
 const API_V1 = "/api/v1";
 
 app.use(`${API_V1}/auth`, authRoutes);
+app.use("/api/admin", adminRoutes);
+app.use(`${API_V1}/admin`, adminRoutes);
 app.use(`${API_V1}/users`, userRoutes);
 app.use(`${API_V1}/restaurants`, restaurantRoutes);
 app.use(`${API_V1}/branches`, branchRoutes);

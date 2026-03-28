@@ -48,6 +48,12 @@ export interface IUser {
   };
   emailVerifiedAt?: Date | null;
   lastLoginAt?: Date | null;
+  deletedAt?: Date | null;
+  deletedByAdminId?: Types.ObjectId | null;
+  deletionReason?: string;
+  blockedAt?: Date | null;
+  blockedByAdminId?: Types.ObjectId | null;
+  blockReason?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

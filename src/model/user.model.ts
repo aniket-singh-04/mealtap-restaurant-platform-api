@@ -103,6 +103,40 @@ const UserSchema = new Schema<IUser>(
     lastLoginAt: {
       type: Date,
     },
+
+    deletedAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+
+    deletedByAdminId: {
+      type: Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+
+    deletionReason: {
+      type: String,
+      trim: true,
+    },
+
+    blockedAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+
+    blockedByAdminId: {
+      type: Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+
+    blockReason: {
+      type: String,
+      trim: true,
+    },
   },
   {
     timestamps: true,
@@ -117,5 +151,6 @@ UserSchema.index(
 
 UserSchema.index({ role: 1, restroId: 1 });
 UserSchema.index({ role: 1, branchIds: 1 });
+UserSchema.index({ deletedAt: 1, isActive: 1 });
 
 export const UserModel = model<IUser>("User", UserSchema);

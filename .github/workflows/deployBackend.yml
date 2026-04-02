@@ -15,11 +15,11 @@ jobs:
     environment: Production
 
     steps:
-      # 1. Checkout
+      # 1. Checkout Code
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Setup Node
+      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -29,7 +29,7 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
-      # 4. Run Tests
+      # 4. Run Tests (skip if none)
       - name: Run Tests
         run: npm test || echo "No tests found, skipping"
 
@@ -45,7 +45,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
 
-      # 7. Update Lambda
+      # 7. Update Lambda Code
       - name: Update Lambda Code
         run: |
           aws lambda update-function-code \
@@ -67,10 +67,22 @@ jobs:
             --query 'Version' --output text)
           echo "VERSION=$VERSION" >> $GITHUB_ENV
 
-      # 10. Update Alias (prod)
-      - name: Update Alias
+      # 10. Create or Update Alias (prod)
+      - name: Create or Update Alias
         run: |
-          aws lambda update-alias \
+          if aws lambda get-alias \
             --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
-            --name prod \
-            --function-version $VERSION
+            --name prod 2>/dev/null; then
+              echo "Alias exists, updating..."
+              aws lambda update-alias \
+                --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
+                --name prod \
+                --function-version $VERSION
+          else
+              echo "Alias does not exist, creating..."
+              aws lambda create-alias \
+                --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
+                --name prod \
+                --function-version $VERSION \
+                --description "Production alias"
+          fi

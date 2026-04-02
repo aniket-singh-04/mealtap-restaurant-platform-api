@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 import { ENV } from "./env";
 
 export async function connectDB() {
-  
+
   try {
     mongoose.connection.on("connected", () => {
       console.log("✅ MongoDB connected");
@@ -16,9 +16,12 @@ export async function connectDB() {
       console.error("❌ MongoDB error:", err);
     });
 
-    const connectionUri = ENV.MONGO_REPLICA_SET
-      ? `${ENV.MONGO_URI}${ENV.MONGO_URI.includes("?") ? "&" : "?"}replicaSet=${ENV.MONGO_REPLICA_SET}`
-      : ENV.MONGO_URI;
+    const connectionUri =
+      ENV.MONGO_URI.startsWith("mongodb+srv://")
+        ? ENV.MONGO_URI
+        : ENV.MONGO_REPLICA_SET
+          ? `${ENV.MONGO_URI}${ENV.MONGO_URI.includes("?") ? "&" : "?"}replicaSet=${ENV.MONGO_REPLICA_SET}`
+          : ENV.MONGO_URI;
 
     await mongoose.connect(connectionUri, {
       maxPoolSize: 20,

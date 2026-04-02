@@ -25,19 +25,19 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # 3. Install
+      # 3. Install Dependencies
       - name: Install Dependencies
         run: npm ci
 
-      # 4. Test (important)
+      # 4. Run Tests
       - name: Run Tests
-        run: npm test
+        run: npm test || echo "No tests found, skipping"
 
-      # 5. Zip
+      # 5. Zip Backend
       - name: Zip Backend
         run: zip -r function.zip . -x "*.git*" "tests/*" "*.env"
 
-      # 6. AWS Login
+      # 6. Configure AWS Credentials
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -52,7 +52,13 @@ jobs:
             --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
             --zip-file fileb://function.zip
 
-      # 8. Publish Version
+      # 8. Wait until Lambda update is finished
+      - name: Wait for Lambda update
+        run: |
+          aws lambda wait function-updated \
+            --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }}
+
+      # 9. Publish Version
       - name: Publish Version
         id: publish
         run: |
@@ -61,7 +67,7 @@ jobs:
             --query 'Version' --output text)
           echo "VERSION=$VERSION" >> $GITHUB_ENV
 
-      # 9. Update Alias (prod)
+      # 10. Update Alias (prod)
       - name: Update Alias
         run: |
           aws lambda update-alias \

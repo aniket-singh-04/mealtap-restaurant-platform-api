@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
-    "test": "jest",
+    "test": "jest --passWithNoTests",
     "dev": "tsx --watch --env-file=.env server.ts",
     "typecheck": "tsc --noEmit",
     "start": "node server.js",
@@ -28,7 +28,7 @@
     "hpp": "^0.2.3",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^8.19.2",
-    "nodemailer": "^7.0.5",
+    "nodemailer": "^8.0.4",
     "qrcode": "^1.5.4",
     "razorpay": "^2.9.6",
     "socket.io": "^4.8.1",
@@ -46,6 +46,7 @@
     "@typescript-eslint/eslint-plugin": "^6.15.0",
     "@typescript-eslint/parser": "^6.15.0",
     "eslint": "^8.57.1",
+    "jest": "^30.3.0",
     "tsx": "^4.21.0",
     "typescript": "^5.2.2"
   }

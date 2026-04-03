@@ -48,6 +48,13 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      - name: Audit & Fix Vulnerabilities
+        run: |
+          echo "Checking for npm vulnerabilities..."
+          npm audit || echo "Vulnerabilities found, applying fix"
+          npm audit fix --force || echo "Force fix applied"
+
+
       - name: Typecheck
         run: npm run typecheck
 

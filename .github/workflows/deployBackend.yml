@@ -221,7 +221,6 @@ jobs:
               SMTP_USER: process.env.SMTP_USER ?? "",
               SMTP_PASS: process.env.SMTP_PASS ?? "",
               EMAIL_FROM: process.env.EMAIL_FROM ?? "",
-              AWS_REGION: process.env.AWS_REGION ?? "",
               S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
             },
           };

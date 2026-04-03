@@ -6,25 +6,25 @@ import { processSubscriptionLifecycleJobsService } from "./subscription.service"
 let jobsStarted = false;
 let jobsInterval: NodeJS.Timeout | null = null;
 
+export const runOrderPaymentJobsOnce = async () => {
+  await Promise.allSettled([
+    expireOrderAcceptanceWindowsService(),
+    retryPendingRefundsService(),
+    processSubscriptionLifecycleJobsService(),
+  ]);
+};
+
 export const startOrderPaymentJobs = () => {
   if (jobsStarted) {
     return;
   }
 
-  const tick = async () => {
-    await Promise.allSettled([
-      expireOrderAcceptanceWindowsService(),
-      retryPendingRefundsService(),
-      processSubscriptionLifecycleJobsService(),
-    ]);
-  };
-
   jobsStarted = true;
   jobsInterval = setInterval(() => {
-    void tick();
+    void runOrderPaymentJobsOnce();
   }, ENV.PAYMENT_JOB_POLL_INTERVAL_MS);
 
-  void tick();
+  void runOrderPaymentJobsOnce();
 };
 
 export const stopOrderPaymentJobs = () => {

@@ -1,0 +1,130 @@
+service: mealtap-backend
+frameworkVersion: "3"
+
+plugins:
+  - serverless-esbuild
+  - serverless-domain-manager
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  architecture: arm64
+  region: ap-south-1
+  stage: ${opt:stage, 'dev'}
+  timeout: 29
+  memorySize: 1024
+  logRetentionInDays: 14
+  logs:
+    httpApi: true
+  environment:
+    NODE_ENV: ${self:custom.nodeEnv.${self:provider.stage}}
+    PORT: "2300"
+    APP_NAME: mealtap-api
+    APP_BASE_URL: ${self:custom.frontendOrigin.${self:provider.stage}}
+    CORS_ORIGIN: ${self:custom.frontendOrigin.${self:provider.stage}}
+    APP_RUNTIME: lambda
+    ENABLE_REALTIME: "false"
+    ENABLE_BACKGROUND_JOBS: "false"
+    MONGO_URI: ${env:MONGO_URI}
+    MONGO_REPLICA_SET: ${env:MONGO_REPLICA_SET, ''}
+    JWT_SECRET: ${env:JWT_SECRET}
+    JWT_ACCESS_SECRET: ${env:JWT_ACCESS_SECRET, env:JWT_SECRET}
+    JWT_REFRESH_SECRET: ${env:JWT_REFRESH_SECRET}
+    ADMIN_JWT_ACCESS_SECRET: ${env:ADMIN_JWT_ACCESS_SECRET, env:JWT_ACCESS_SECRET}
+    ADMIN_JWT_REFRESH_SECRET: ${env:ADMIN_JWT_REFRESH_SECRET, env:JWT_REFRESH_SECRET}
+    MY_COOKIE_SECRETE_KEY: ${env:MY_COOKIE_SECRETE_KEY}
+    ACCESS_TOKEN_TTL_MINUTES: ${env:ACCESS_TOKEN_TTL_MINUTES, '15'}
+    REFRESH_TOKEN_TTL_DAYS: ${env:REFRESH_TOKEN_TTL_DAYS, '7'}
+    ADMIN_ACCESS_TOKEN_TTL_MINUTES: ${env:ADMIN_ACCESS_TOKEN_TTL_MINUTES, '15'}
+    ADMIN_REFRESH_TOKEN_TTL_DAYS: ${env:ADMIN_REFRESH_TOKEN_TTL_DAYS, '7'}
+    OTP_TTL_MINUTES: ${env:OTP_TTL_MINUTES, '10'}
+    ORDER_ADVANCE_PERCENT: ${env:ORDER_ADVANCE_PERCENT, '50'}
+    ORDER_ACCEPTANCE_TIMEOUT_SEC: ${env:ORDER_ACCEPTANCE_TIMEOUT_SEC, '1200'}
+    ORDER_DINE_IN_CHARGE_MINOR: ${env:ORDER_DINE_IN_CHARGE_MINOR, '2000'}
+    PAYMENT_JOB_POLL_INTERVAL_MS: ${env:PAYMENT_JOB_POLL_INTERVAL_MS, '60000'}
+    REFUND_RETRY_DELAY_MS: ${env:REFUND_RETRY_DELAY_MS, '60000'}
+    SUBSCRIPTION_TRIAL_DAYS: ${env:SUBSCRIPTION_TRIAL_DAYS, '7'}
+    SUBSCRIPTION_GRACE_DAYS: ${env:SUBSCRIPTION_GRACE_DAYS, '3'}
+    SUBSCRIPTION_REMINDER_HOURS: ${env:SUBSCRIPTION_REMINDER_HOURS, '48'}
+    RAZORPAY_KEY_ID: ${env:RAZORPAY_KEY_ID, ''}
+    RAZORPAY_SECRET: ${env:RAZORPAY_SECRET, ''}
+    RAZORPAY_KEY_SECRET: ${env:RAZORPAY_KEY_SECRET, ''}
+    RAZORPAY_WEBHOOK_SECRET: ${env:RAZORPAY_WEBHOOK_SECRET, ''}
+    SMTP_HOST: ${env:SMTP_HOST, ''}
+    SMTP_PORT: ${env:SMTP_PORT, '587'}
+    SMTP_USER: ${env:SMTP_USER, ''}
+    SMTP_PASS: ${env:SMTP_PASS, ''}
+    EMAIL_FROM: ${env:EMAIL_FROM, 'no-reply@mealtap.in'}
+    AWS_REGION: ${env:AWS_REGION, 'ap-south-1'}
+    S3_PRIVATE_BUCKET: ${env:S3_PRIVATE_BUCKET, ''}
+  httpApi:
+    cors:
+      allowedOrigins:
+        - ${self:custom.frontendOrigin.${self:provider.stage}}
+      allowedMethods:
+        - GET
+        - POST
+        - PUT
+        - PATCH
+        - DELETE
+        - OPTIONS
+      allowedHeaders:
+        - Content-Type
+        - Authorization
+        - Idempotency-Key
+        - X-Requested-With
+      allowCredentials: true
+      maxAge: 86400
+
+package:
+  individually: true
+
+custom:
+  nodeEnv:
+    dev: development
+    prod: production
+  frontendOrigin:
+    dev: http://localhost:5173
+    prod: https://mealtap.in
+  customDomainEnabled:
+    dev: false
+    prod: true
+  esbuild:
+    bundle: true
+    minify: false
+    sourcemap: true
+    target: node20
+    platform: node
+    concurrency: 10
+    packager: npm
+  customDomain:
+    domainName: api.mealtap.in
+    stage: ${self:provider.stage}
+    basePath: ""
+    createRoute53Record: false
+    endpointType: regional
+    securityPolicy: tls_1_2
+    apiType: http
+    enabled: ${self:custom.customDomainEnabled.${self:provider.stage}}
+
+functions:
+  api:
+    handler: src/lambda.handler
+    description: Mealtap HTTP API
+    events:
+      - httpApi:
+          method: ANY
+          path: /
+      - httpApi:
+          method: ANY
+          path: /{proxy+}
+  jobs:
+    handler: index.handler
+    description: Scheduled background jobs
+    timeout: 120
+    environment:
+      ENABLE_BACKGROUND_JOBS: "true"
+    events:
+      - schedule:
+          rate: rate(1 minute)
+          enabled: true

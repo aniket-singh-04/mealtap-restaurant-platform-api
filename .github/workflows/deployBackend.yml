@@ -5,84 +5,183 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      create_domain:
+        description: "Run serverless create_domain before deploy"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: backend-lambda-production
+  cancel-in-progress: true
 
 env:
   NODE_VERSION: 22
+  AWS_REGION: ap-south-1
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: Production
+    environment:
+      name: Production
+      url: https://api.mealtap.in
 
     steps:
-      # 1. Checkout Code
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
 
-      # 3. Install Dependencies
       - name: Install Dependencies
         run: npm ci
 
-      # 4. Run Tests (skip if none)
+      - name: Typecheck
+        run: npm run typecheck
+
       - name: Run Tests
-        run: npm test || echo "No tests found, skipping"
+        run: npm test
 
-      # 5. Zip Backend
-      - name: Zip Backend
-        run: zip -r function.zip . -x "*.git*" "tests/*" "*.env"
+      - name: Build
+        run: npm run build
 
-      # 6. Configure AWS Credentials
-      - name: Configure AWS Credentials
+      - name: Validate AWS Credentials Configuration
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "Using AWS OIDC role"
+            exit 0
+          fi
+
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "Missing AWS deploy credentials. Configure AWS_DEPLOY_ROLE_ARN or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY."
+            exit 1
+          fi
+
+          echo "Using AWS access keys"
+
+      - name: Configure AWS Credentials via OIDC
+        if: ${{ secrets.AWS_DEPLOY_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS Credentials via Access Keys
+        if: ${{ secrets.AWS_DEPLOY_ROLE_ARN == '' }}
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          aws-region: ${{ env.AWS_REGION }}
 
-      # 7. Update Lambda Code
-      - name: Update Lambda Code
+      - name: Validate Required Production Secrets
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET }}
+          MY_COOKIE_SECRETE_KEY: ${{ secrets.MY_COOKIE_SECRETE_KEY }}
+          ADMIN_JWT_REFRESH_SECRET: ${{ secrets.ADMIN_JWT_REFRESH_SECRET }}
         run: |
-          aws lambda update-function-code \
-            --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
-            --zip-file fileb://function.zip
+          set -euo pipefail
 
-      # 8. Wait until Lambda update is finished
-      - name: Wait for Lambda update
-        run: |
-          aws lambda wait function-updated \
-            --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }}
+          required_vars=(
+            MONGO_URI
+            JWT_SECRET
+            JWT_REFRESH_SECRET
+            MY_COOKIE_SECRETE_KEY
+            ADMIN_JWT_REFRESH_SECRET
+          )
 
-      # 9. Publish Version
-      - name: Publish Version
-        id: publish
-        run: |
-          VERSION=$(aws lambda publish-version \
-            --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
-            --query 'Version' --output text)
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          for name in "${required_vars[@]}"; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required production secret: $name"
+              exit 1
+            fi
+          done
 
-      # 10. Create or Update Alias (prod)
-      - name: Create or Update Alias
-        run: |
-          if aws lambda get-alias \
-            --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
-            --name prod 2>/dev/null; then
-              echo "Alias exists, updating..."
-              aws lambda update-alias \
-                --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
-                --name prod \
-                --function-version $VERSION
-          else
-              echo "Alias does not exist, creating..."
-              aws lambda create-alias \
-                --function-name ${{ secrets.LAMBDA_FUNCTION_NAME }} \
-                --name prod \
-                --function-version $VERSION \
-                --description "Production alias"
-          fi
+      - name: Create Custom Domain
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.create_domain }}
+        run: npx serverless create_domain --stage prod
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          MONGO_REPLICA_SET: ${{ secrets.MONGO_REPLICA_SET }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
+          JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET }}
+          ADMIN_JWT_ACCESS_SECRET: ${{ secrets.ADMIN_JWT_ACCESS_SECRET }}
+          ADMIN_JWT_REFRESH_SECRET: ${{ secrets.ADMIN_JWT_REFRESH_SECRET }}
+          MY_COOKIE_SECRETE_KEY: ${{ secrets.MY_COOKIE_SECRETE_KEY }}
+          ACCESS_TOKEN_TTL_MINUTES: ${{ secrets.ACCESS_TOKEN_TTL_MINUTES }}
+          REFRESH_TOKEN_TTL_DAYS: ${{ secrets.REFRESH_TOKEN_TTL_DAYS }}
+          ADMIN_ACCESS_TOKEN_TTL_MINUTES: ${{ secrets.ADMIN_ACCESS_TOKEN_TTL_MINUTES }}
+          ADMIN_REFRESH_TOKEN_TTL_DAYS: ${{ secrets.ADMIN_REFRESH_TOKEN_TTL_DAYS }}
+          OTP_TTL_MINUTES: ${{ secrets.OTP_TTL_MINUTES }}
+          ORDER_ADVANCE_PERCENT: ${{ secrets.ORDER_ADVANCE_PERCENT }}
+          ORDER_ACCEPTANCE_TIMEOUT_SEC: ${{ secrets.ORDER_ACCEPTANCE_TIMEOUT_SEC }}
+          ORDER_DINE_IN_CHARGE_MINOR: ${{ secrets.ORDER_DINE_IN_CHARGE_MINOR }}
+          PAYMENT_JOB_POLL_INTERVAL_MS: ${{ secrets.PAYMENT_JOB_POLL_INTERVAL_MS }}
+          REFUND_RETRY_DELAY_MS: ${{ secrets.REFUND_RETRY_DELAY_MS }}
+          SUBSCRIPTION_TRIAL_DAYS: ${{ secrets.SUBSCRIPTION_TRIAL_DAYS }}
+          SUBSCRIPTION_GRACE_DAYS: ${{ secrets.SUBSCRIPTION_GRACE_DAYS }}
+          SUBSCRIPTION_REMINDER_HOURS: ${{ secrets.SUBSCRIPTION_REMINDER_HOURS }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_SECRET: ${{ secrets.RAZORPAY_SECRET }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          S3_PRIVATE_BUCKET: ${{ secrets.S3_PRIVATE_BUCKET }}
+
+      - name: Deploy Serverless Stack
+        run: npm run deploy:prod
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          MONGO_REPLICA_SET: ${{ secrets.MONGO_REPLICA_SET }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
+          JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET }}
+          ADMIN_JWT_ACCESS_SECRET: ${{ secrets.ADMIN_JWT_ACCESS_SECRET }}
+          ADMIN_JWT_REFRESH_SECRET: ${{ secrets.ADMIN_JWT_REFRESH_SECRET }}
+          MY_COOKIE_SECRETE_KEY: ${{ secrets.MY_COOKIE_SECRETE_KEY }}
+          ACCESS_TOKEN_TTL_MINUTES: ${{ secrets.ACCESS_TOKEN_TTL_MINUTES }}
+          REFRESH_TOKEN_TTL_DAYS: ${{ secrets.REFRESH_TOKEN_TTL_DAYS }}
+          ADMIN_ACCESS_TOKEN_TTL_MINUTES: ${{ secrets.ADMIN_ACCESS_TOKEN_TTL_MINUTES }}
+          ADMIN_REFRESH_TOKEN_TTL_DAYS: ${{ secrets.ADMIN_REFRESH_TOKEN_TTL_DAYS }}
+          OTP_TTL_MINUTES: ${{ secrets.OTP_TTL_MINUTES }}
+          ORDER_ADVANCE_PERCENT: ${{ secrets.ORDER_ADVANCE_PERCENT }}
+          ORDER_ACCEPTANCE_TIMEOUT_SEC: ${{ secrets.ORDER_ACCEPTANCE_TIMEOUT_SEC }}
+          ORDER_DINE_IN_CHARGE_MINOR: ${{ secrets.ORDER_DINE_IN_CHARGE_MINOR }}
+          PAYMENT_JOB_POLL_INTERVAL_MS: ${{ secrets.PAYMENT_JOB_POLL_INTERVAL_MS }}
+          REFUND_RETRY_DELAY_MS: ${{ secrets.REFUND_RETRY_DELAY_MS }}
+          SUBSCRIPTION_TRIAL_DAYS: ${{ secrets.SUBSCRIPTION_TRIAL_DAYS }}
+          SUBSCRIPTION_GRACE_DAYS: ${{ secrets.SUBSCRIPTION_GRACE_DAYS }}
+          SUBSCRIPTION_REMINDER_HOURS: ${{ secrets.SUBSCRIPTION_REMINDER_HOURS }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_SECRET: ${{ secrets.RAZORPAY_SECRET }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          S3_PRIVATE_BUCKET: ${{ secrets.S3_PRIVATE_BUCKET }}

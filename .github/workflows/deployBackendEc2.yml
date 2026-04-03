@@ -1,0 +1,163 @@
+name: Deploy Backend to EC2
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to deploy"
+        required: false
+        default: main
+        type: string
+      restart_jobs:
+        description: "Restart the jobs service after deploy"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ec2-production
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 22
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: Production
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Validate EC2 Deployment Configuration
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_PORT: ${{ secrets.EC2_PORT }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_APP_DIR: ${{ secrets.EC2_APP_DIR }}
+          EC2_API_SERVICE_NAME: ${{ secrets.EC2_API_SERVICE_NAME }}
+        run: |
+          set -euo pipefail
+
+          required_vars=(
+            EC2_HOST
+            EC2_USER
+            EC2_SSH_KEY
+            EC2_APP_DIR
+            EC2_API_SERVICE_NAME
+          )
+
+          for name in "${required_vars[@]}"; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required EC2 deployment secret: $name"
+              exit 1
+            fi
+          done
+
+          if [ -z "$EC2_PORT" ]; then
+            echo "EC2_PORT not set, defaulting to 22"
+          fi
+
+      - name: Prepare Release Bundle
+        run: |
+          set -euo pipefail
+          rm -rf release
+          mkdir -p release/dist
+          cp -R dist/. release/dist/
+          cp package.json package-lock.json release/
+          if [ -f .env.example ]; then
+            cp .env.example release/
+          fi
+          tar -czf backend-release.tgz -C release .
+
+      - name: Configure SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_PORT: ${{ secrets.EC2_PORT }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "${EC2_PORT:-22}" -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload Release Bundle
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_PORT: ${{ secrets.EC2_PORT }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+          scp -P "${EC2_PORT:-22}" backend-release.tgz "$EC2_USER@$EC2_HOST:/tmp/backend-release-${GITHUB_SHA}.tgz"
+
+      - name: Deploy Release on EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_PORT: ${{ secrets.EC2_PORT }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_APP_DIR: ${{ secrets.EC2_APP_DIR }}
+          EC2_API_SERVICE_NAME: ${{ secrets.EC2_API_SERVICE_NAME }}
+          EC2_JOBS_SERVICE_NAME: ${{ secrets.EC2_JOBS_SERVICE_NAME }}
+          RESTART_JOBS: ${{ inputs.restart_jobs }}
+          EC2_HEALTHCHECK_URL: ${{ secrets.EC2_HEALTHCHECK_URL }}
+        run: |
+          set -euo pipefail
+
+          ssh -p "${EC2_PORT:-22}" "$EC2_USER@$EC2_HOST" <<EOF
+          set -euo pipefail
+
+          APP_DIR="${EC2_APP_DIR}"
+          RELEASES_DIR="\$APP_DIR/releases"
+          RELEASE_DIR="\$RELEASES_DIR/${GITHUB_SHA}"
+          CURRENT_DIR="\$APP_DIR/current"
+          ARCHIVE_PATH="/tmp/backend-release-${GITHUB_SHA}.tgz"
+
+          mkdir -p "\$RELEASES_DIR"
+          rm -rf "\$RELEASE_DIR"
+          mkdir -p "\$RELEASE_DIR"
+          tar -xzf "\$ARCHIVE_PATH" -C "\$RELEASE_DIR"
+          rm -f "\$ARCHIVE_PATH"
+
+          cd "\$RELEASE_DIR"
+          npm ci --omit=dev
+
+          ln -sfn "\$RELEASE_DIR" "\$CURRENT_DIR"
+
+          sudo systemctl restart "${EC2_API_SERVICE_NAME}"
+
+          if [ "${RESTART_JOBS}" = "true" ] && [ -n "${EC2_JOBS_SERVICE_NAME}" ]; then
+            sudo systemctl restart "${EC2_JOBS_SERVICE_NAME}"
+          fi
+
+          if [ -n "${EC2_HEALTHCHECK_URL}" ]; then
+            curl --fail --silent --show-error "${EC2_HEALTHCHECK_URL}" > /dev/null
+          fi
+          EOF

@@ -22,6 +22,12 @@ export const ENV = {
   APP_NAME: getEnv("APP_NAME", "restaurant-ordering-platform"),
   APP_BASE_URL: getEnv("APP_BASE_URL", "http://localhost:5173"),
   CORS_ORIGIN: getEnv("CORS_ORIGIN", "http://localhost:5173"),
+  APP_RUNTIME: getEnv(
+    "APP_RUNTIME",
+    process.env.AWS_LAMBDA_FUNCTION_NAME ? "lambda" : "ec2",
+  ).toLowerCase(),
+  ENABLE_REALTIME: process.env.ENABLE_REALTIME ?? "",
+  ENABLE_BACKGROUND_JOBS: process.env.ENABLE_BACKGROUND_JOBS ?? "",
   MONGO_URI: getEnv("MONGO_URI", "mongodb://127.0.0.1:27017/restaurant-ordering"),
   MONGO_REPLICA_SET: process.env.MONGO_REPLICA_SET ?? "",
   JWT_SECRET: getEnv("JWT_SECRET", "dev-access-secret"),

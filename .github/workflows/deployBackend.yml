@@ -5,23 +5,17 @@ on:
     branches:
       - main
   workflow_dispatch:
-    inputs:
-      create_domain:
-        description: "Run serverless create_domain before deploy"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
-  id-token: write
   contents: read
+  id-token: write
 
 concurrency:
   group: backend-lambda-production
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: 18
+  NODE_VERSION: 20
   AWS_REGION: ap-south-1
 
 jobs:
@@ -35,6 +29,7 @@ jobs:
       AWS_REGION: ${{ secrets.AWS_REGION }}
       # AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       # AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      LAMBDA_FUNCTION_NAME: ${{ secrets.LAMBDA_FUNCTION_NAME }}
 
     steps:
       - name: Checkout Code
@@ -49,11 +44,13 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+
       - name: Audit & Fix Vulnerabilities
         run: |
           echo "Checking for npm vulnerabilities..."
           npm audit || echo "Vulnerabilities found, applying fix"
           npm audit fix --force || echo "Force fix applied"
+
 
 
       - name: Typecheck
@@ -65,25 +62,25 @@ jobs:
       - name: Build
         run: npm run build
 
-      # - name: Validate AWS Credentials Configuration
-      #   env:
-      #     AWS_DEPLOY_ROLE_ARN: ${{ env.AWS_DEPLOY_ROLE_ARN }}
-      #     AWS_ACCESS_KEY_ID: ${{ env.AWS_ACCESS_KEY_ID }}
-      #     AWS_SECRET_ACCESS_KEY: ${{ env.AWS_SECRET_ACCESS_KEY }}
-      #   run: |
-      #     set -euo pipefail
+      - name: Validate AWS Credentials Configuration
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          # AWS_ACCESS_KEY_ID: ${{ env.AWS_ACCESS_KEY_ID }}
+          # AWS_SECRET_ACCESS_KEY: ${{ env.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
 
-      #     if [ -n "$AWS_DEPLOY_ROLE_ARN" ]; then
-      #       echo "Using AWS OIDC role"
-      #       exit 0
-      #     fi
+          if [ -n "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "Using AWS OIDC role"
+            exit 0
+          fi
 
-      #     if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
-      #       echo "Missing AWS deploy credentials. Configure AWS_DEPLOY_ROLE_ARN or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY."
-      #       exit 1
-      #     fi
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "Missing AWS deploy credentials. Configure AWS_DEPLOY_ROLE_ARN or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY."
+            exit 1
+          fi
 
-      #     echo "Using AWS access keys"
+          echo "Using AWS access keys"
 
       - name: Configure AWS Credentials via OIDC
         if: ${{ env.AWS_DEPLOY_ROLE_ARN != '' }}
@@ -91,7 +88,7 @@ jobs:
         with:
           role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-      
+
       # - name: Configure AWS Credentials via Access Keys
       #   if: ${{ env.AWS_DEPLOY_ROLE_ARN == '' }}
       #   uses: aws-actions/configure-aws-credentials@v4
@@ -102,6 +99,7 @@ jobs:
 
       - name: Validate Required Production Secrets
         env:
+          LAMBDA_FUNCTION_NAME: ${{ env.LAMBDA_FUNCTION_NAME }}
           MONGO_URI: ${{ secrets.MONGO_URI }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET }}
@@ -111,6 +109,7 @@ jobs:
           set -euo pipefail
 
           required_vars=(
+            LAMBDA_FUNCTION_NAME
             MONGO_URI
             JWT_SECRET
             JWT_REFRESH_SECRET
@@ -125,48 +124,21 @@ jobs:
             fi
           done
 
-      - name: Create Custom Domain
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.create_domain }}
-        run: npx serverless create_domain --stage prod
-        env:
-          MONGO_URI: ${{ secrets.MONGO_URI }}
-          MONGO_REPLICA_SET: ${{ secrets.MONGO_REPLICA_SET }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
-          JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET }}
-          ADMIN_JWT_ACCESS_SECRET: ${{ secrets.ADMIN_JWT_ACCESS_SECRET }}
-          ADMIN_JWT_REFRESH_SECRET: ${{ secrets.ADMIN_JWT_REFRESH_SECRET }}
-          MY_COOKIE_SECRETE_KEY: ${{ secrets.MY_COOKIE_SECRETE_KEY }}
-          ACCESS_TOKEN_TTL_MINUTES: ${{ secrets.ACCESS_TOKEN_TTL_MINUTES }}
-          REFRESH_TOKEN_TTL_DAYS: ${{ secrets.REFRESH_TOKEN_TTL_DAYS }}
-          ADMIN_ACCESS_TOKEN_TTL_MINUTES: ${{ secrets.ADMIN_ACCESS_TOKEN_TTL_MINUTES }}
-          ADMIN_REFRESH_TOKEN_TTL_DAYS: ${{ secrets.ADMIN_REFRESH_TOKEN_TTL_DAYS }}
-          OTP_TTL_MINUTES: ${{ secrets.OTP_TTL_MINUTES }}
-          ORDER_ADVANCE_PERCENT: ${{ secrets.ORDER_ADVANCE_PERCENT }}
-          ORDER_ACCEPTANCE_TIMEOUT_SEC: ${{ secrets.ORDER_ACCEPTANCE_TIMEOUT_SEC }}
-          ORDER_DINE_IN_CHARGE_MINOR: ${{ secrets.ORDER_DINE_IN_CHARGE_MINOR }}
-          PAYMENT_JOB_POLL_INTERVAL_MS: ${{ secrets.PAYMENT_JOB_POLL_INTERVAL_MS }}
-          REFUND_RETRY_DELAY_MS: ${{ secrets.REFUND_RETRY_DELAY_MS }}
-          SUBSCRIPTION_TRIAL_DAYS: ${{ secrets.SUBSCRIPTION_TRIAL_DAYS }}
-          SUBSCRIPTION_GRACE_DAYS: ${{ secrets.SUBSCRIPTION_GRACE_DAYS }}
-          SUBSCRIPTION_REMINDER_HOURS: ${{ secrets.SUBSCRIPTION_REMINDER_HOURS }}
-          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
-          RAZORPAY_SECRET: ${{ secrets.RAZORPAY_SECRET }}
-          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
-          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
-          AWS_REGION: ${{ env.AWS_REGION }}
-          S3_PRIVATE_BUCKET: ${{ secrets.S3_PRIVATE_BUCKET }}
+      - name: Prepare Lambda Package
+        run: |
+          set -euo pipefail
+          rm -rf lambda-package function.zip
+          mkdir -p lambda-package
+          cp -R dist lambda-package/dist
+          cp package.json package-lock.json lambda-package/
+          cd lambda-package
+          npm ci --omit=dev
+          zip -r ../function.zip .
 
-      - name: Deploy Serverless Stack
-        run: npm run deploy:prod
+      - name: Generate Lambda Environment Payload
         env:
           MONGO_URI: ${{ secrets.MONGO_URI }}
-          MONGO_REPLICA_SET: ${{ secrets.MONGO_REPLICA_SET }}
+          # MONGO_REPLICA_SET: ${{ secrets.MONGO_REPLICA_SET }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
           JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET }}
@@ -197,3 +169,93 @@ jobs:
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
           AWS_REGION: ${{ env.AWS_REGION }}
           S3_PRIVATE_BUCKET: ${{ secrets.S3_PRIVATE_BUCKET }}
+        run: |
+          set -euo pipefail
+          cat > write-lambda-env.mjs <<'EOF'
+          import fs from "node:fs";
+
+          const envPayload = {
+            Variables: {
+              NODE_ENV: "production",
+              PORT: "2300",
+              APP_NAME: "mealtap-api",
+              APP_BASE_URL: "https://mealtap.in",
+              CORS_ORIGIN: "https://mealtap.in",
+              APP_RUNTIME: "lambda",
+              ENABLE_REALTIME: "false",
+              ENABLE_BACKGROUND_JOBS: "false",
+              MONGO_URI: process.env.MONGO_URI ?? "",
+              MONGO_REPLICA_SET: process.env.MONGO_REPLICA_SET ?? "",
+              JWT_SECRET: process.env.JWT_SECRET ?? "",
+              JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET ?? "",
+              JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET ?? "",
+              ADMIN_JWT_ACCESS_SECRET: process.env.ADMIN_JWT_ACCESS_SECRET ?? "",
+              ADMIN_JWT_REFRESH_SECRET: process.env.ADMIN_JWT_REFRESH_SECRET ?? "",
+              MY_COOKIE_SECRETE_KEY: process.env.MY_COOKIE_SECRETE_KEY ?? "",
+              ACCESS_TOKEN_TTL_MINUTES: process.env.ACCESS_TOKEN_TTL_MINUTES ?? "",
+              REFRESH_TOKEN_TTL_DAYS: process.env.REFRESH_TOKEN_TTL_DAYS ?? "",
+              ADMIN_ACCESS_TOKEN_TTL_MINUTES:
+                process.env.ADMIN_ACCESS_TOKEN_TTL_MINUTES ?? "",
+              ADMIN_REFRESH_TOKEN_TTL_DAYS:
+                process.env.ADMIN_REFRESH_TOKEN_TTL_DAYS ?? "",
+              OTP_TTL_MINUTES: process.env.OTP_TTL_MINUTES ?? "",
+              ORDER_ADVANCE_PERCENT: process.env.ORDER_ADVANCE_PERCENT ?? "",
+              ORDER_ACCEPTANCE_TIMEOUT_SEC:
+                process.env.ORDER_ACCEPTANCE_TIMEOUT_SEC ?? "",
+              ORDER_DINE_IN_CHARGE_MINOR:
+                process.env.ORDER_DINE_IN_CHARGE_MINOR ?? "",
+              PAYMENT_JOB_POLL_INTERVAL_MS:
+                process.env.PAYMENT_JOB_POLL_INTERVAL_MS ?? "",
+              REFUND_RETRY_DELAY_MS: process.env.REFUND_RETRY_DELAY_MS ?? "",
+              SUBSCRIPTION_TRIAL_DAYS: process.env.SUBSCRIPTION_TRIAL_DAYS ?? "",
+              SUBSCRIPTION_GRACE_DAYS: process.env.SUBSCRIPTION_GRACE_DAYS ?? "",
+              SUBSCRIPTION_REMINDER_HOURS:
+                process.env.SUBSCRIPTION_REMINDER_HOURS ?? "",
+              RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID ?? "",
+              RAZORPAY_SECRET: process.env.RAZORPAY_SECRET ?? "",
+              RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET ?? "",
+              RAZORPAY_WEBHOOK_SECRET:
+                process.env.RAZORPAY_WEBHOOK_SECRET ?? "",
+              SMTP_HOST: process.env.SMTP_HOST ?? "",
+              SMTP_PORT: process.env.SMTP_PORT ?? "",
+              SMTP_USER: process.env.SMTP_USER ?? "",
+              SMTP_PASS: process.env.SMTP_PASS ?? "",
+              EMAIL_FROM: process.env.EMAIL_FROM ?? "",
+              AWS_REGION: process.env.AWS_REGION ?? "",
+              S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
+            },
+          };
+
+          fs.writeFileSync("lambda-env.json", JSON.stringify(envPayload));
+          EOF
+          node write-lambda-env.mjs
+
+      - name: Update Lambda Configuration
+        run: |
+          set -euo pipefail
+          aws lambda update-function-configuration \
+            --function-name "${LAMBDA_FUNCTION_NAME}" \
+            --runtime nodejs20.x \
+            --handler dist/lambda.handler \
+            --timeout 29 \
+            --memory-size 1024 \
+            --environment file://lambda-env.json
+
+      - name: Wait for Configuration Update
+        run: |
+          set -euo pipefail
+          aws lambda wait function-updated \
+            --function-name "${LAMBDA_FUNCTION_NAME}"
+
+      - name: Upload Lambda Code
+        run: |
+          set -euo pipefail
+          aws lambda update-function-code \
+            --function-name "${LAMBDA_FUNCTION_NAME}" \
+            --zip-file fileb://function.zip
+
+      - name: Wait for Code Update
+        run: |
+          set -euo pipefail
+          aws lambda wait function-updated \
+            --function-name "${LAMBDA_FUNCTION_NAME}"

@@ -68,4 +68,10 @@ export const ENV = {
   S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
 };
 
+if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_WEBHOOK_SECRET) {
+  console.warn(
+    "RAZORPAY_WEBHOOK_SECRET is not set. Razorpay webhook signature verification is effectively disabled.",
+  );
+}
+
 

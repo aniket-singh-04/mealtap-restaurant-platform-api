@@ -162,7 +162,7 @@ const razorpayRouteRequest = async <T,>(
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-console.log(response)
+
   if (!response.ok) {
     throw await mapRouteApiError(response);
   }
@@ -445,6 +445,45 @@ const mapPaymentConnection = (restaurant: any) => ({
   lastSyncedAt: restaurant.paymentConnection?.lastSyncedAt ?? null,
 });
 
+const buildPaymentConnectionOnboardingLink = () =>
+  `${ENV.APP_BASE_URL.replace(/\/+$/, "")}/admin/subscriptions`;
+
+const assertRestaurantPaymentConnectionPrerequisites = (restaurant: any) => {
+  if (!restaurant.name?.trim()) {
+    throw new AppError("Restaurant name is required before starting payment onboarding.", 400);
+  }
+
+  if (!restaurant.supportEmail?.trim()) {
+    throw new AppError("Add the restaurant support email before starting payment onboarding.", 400);
+  }
+
+  if (!restaurant.supportPhone?.trim()) {
+    throw new AppError("Add the restaurant support phone before starting payment onboarding.", 400);
+  }
+};
+
+const persistPaymentConnectionDraft = async (
+  restaurant: any,
+  patch: Record<string, unknown>,
+) => {
+  const nextStatus =
+    typeof patch.status === "string"
+      ? patch.status
+      : restaurant.paymentConnection?.status === "ACTIVE"
+        ? "ACTIVE"
+        : "PENDING";
+
+  restaurant.paymentConnection = {
+    ...restaurant.paymentConnection,
+    provider: "RAZORPAY_ROUTE",
+    onboardingLink: buildPaymentConnectionOnboardingLink(),
+    status: nextStatus,
+    ...patch,
+  };
+
+  await restaurant.save();
+};
+
 const createLinkedAccountForRestaurant = async (
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
@@ -613,24 +652,40 @@ export const startRestaurantPaymentConnectionService = async (
     throw new AppError("Restaurant not found.", 404);
   }
 
-  const routeAccountId =
-  restaurant.paymentConnection?.routeAccountId ||
-  (await createLinkedAccountForRestaurant(restaurant, payload));
-  console.log(routeAccountId)
-    const stakeholderId =
-    restaurant.paymentConnection?.stakeholderId ||
-    (await createStakeholderForRestaurant(routeAccountId, payload));
+  assertRestaurantPaymentConnectionPrerequisites(restaurant);
 
-  const existingProductConfigId = restaurant.paymentConnection?.productConfigId;
-  const requestedProductConfig = existingProductConfigId
-    ? await fetchRouteProductConfig(routeAccountId, existingProductConfigId)
+  let routeAccountId = restaurant.paymentConnection?.routeAccountId;
+  if (!routeAccountId) {
+    routeAccountId = await createLinkedAccountForRestaurant(restaurant, payload);
+    await persistPaymentConnectionDraft(restaurant, { routeAccountId });
+  }
+
+  let stakeholderId = restaurant.paymentConnection?.stakeholderId;
+  if (!stakeholderId) {
+    stakeholderId = await createStakeholderForRestaurant(routeAccountId, payload);
+    await persistPaymentConnectionDraft(restaurant, {
+      routeAccountId,
+      stakeholderId,
+    });
+  }
+
+  let productConfigId = restaurant.paymentConnection?.productConfigId;
+  const requestedProductConfig = productConfigId
+    ? await fetchRouteProductConfig(routeAccountId, productConfigId)
     : await requestRouteProductConfig(routeAccountId);
 
-  const productConfigId =
-    requestedProductConfig.id ?? existingProductConfigId;
+  productConfigId = requestedProductConfig.id ?? productConfigId;
 
   if (!productConfigId) {
     throw new AppError("Razorpay did not return a Route product configuration id.", 502);
+  }
+
+  if (!restaurant.paymentConnection?.productConfigId) {
+    await persistPaymentConnectionDraft(restaurant, {
+      routeAccountId,
+      stakeholderId,
+      productConfigId,
+    });
   }
 
   const updatedProductConfig = await updateRouteProductConfig(
@@ -645,7 +700,7 @@ export const startRestaurantPaymentConnectionService = async (
     routeAccountId,
     stakeholderId,
     productConfigId,
-    onboardingLink: `${ENV.APP_BASE_URL.replace(/\/+$/, "")}/admin/subscriptions`,
+    onboardingLink: buildPaymentConnectionOnboardingLink(),
     lastSubmittedAt: new Date(),
     metadata: {
       ...(restaurant.paymentConnection?.metadata ?? {}),

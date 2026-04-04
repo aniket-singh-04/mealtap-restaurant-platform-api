@@ -573,12 +573,11 @@ export const handleSubscriptionWebhookService = async (input: {
   eventId?: string;
   payload: any;
 }) => {
-  if (ENV.RAZORPAY_WEBHOOK_SECRET && !input.signature) {
+  if (!input.signature) {
     throw new AppError("Missing Razorpay signature", 401);
   }
 
   if (
-    input.signature &&
     !verifyRazorpayWebhookSignaturePayload({
       rawBody: input.rawBody,
       signature: input.signature,

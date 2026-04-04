@@ -10,7 +10,9 @@ export const registerSchema = z.object({
     email: z.string().email("Invalid email address"),
     phone: z
       .string()
-      .regex(/^[0-9]{10}$/, "Phone number must be exactly 10 digits"),
+      .regex(/^[0-9]{10}$/, "Phone number must be exactly 10 digits")
+      .optional()
+      .or(z.literal("")),
     password: z.string().min(6, "Password must be at least 6 characters"),
     role: z.enum([UserRole.RESTRO_OWNER, UserRole.CUSTOMER]),
   }),

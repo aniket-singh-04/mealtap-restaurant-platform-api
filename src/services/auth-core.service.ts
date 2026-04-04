@@ -110,7 +110,6 @@ const createOtpChallenge = async (input: {
   metadata?: Record<string, unknown>;
 }) => {
   const otp = buildOtpCode();
-  console.log(otp)
 
   await OtpChallengeModel.deleteMany({
     email: input.email,

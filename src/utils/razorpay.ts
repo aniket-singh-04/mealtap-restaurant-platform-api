@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { ENV } from "../config/env";
+import { AppError } from "./AppError";
 
 const safeCompare = (left: string, right: string) => {
   const leftBuffer = Buffer.from(left);
@@ -15,16 +16,24 @@ const safeCompare = (left: string, right: string) => {
 const digest = (payload: string, secret: string) =>
   crypto.createHmac("sha256", secret).update(payload).digest("hex");
 
+const requireSecret = (secret: string | undefined, message: string) => {
+  if (!secret) {
+    throw new AppError(message, 503);
+  }
+
+  return secret;
+};
+
 export const verifyRazorpayPaymentSignature = (input: {
   orderId: string;
   paymentId: string;
   signature: string;
   secret?: string;
 }) => {
-  const secret = input.secret ?? ENV.RAZORPAY_SECRET;
-  if (!secret) {
-    return true;
-  }
+  const secret = requireSecret(
+    input.secret ?? ENV.RAZORPAY_SECRET,
+    "Razorpay payment verification is not configured.",
+  );
 
   const expectedSignature = digest(
     `${input.orderId}|${input.paymentId}`,
@@ -40,10 +49,10 @@ export const verifyRazorpaySubscriptionSignature = (input: {
   signature: string;
   secret?: string;
 }) => {
-  const secret = input.secret ?? ENV.RAZORPAY_SECRET;
-  if (!secret) {
-    return true;
-  }
+  const secret = requireSecret(
+    input.secret ?? ENV.RAZORPAY_SECRET,
+    "Razorpay subscription verification is not configured.",
+  );
 
   const expectedSignature = digest(
     `${input.paymentId}|${input.subscriptionId}`,
@@ -58,10 +67,10 @@ export const verifyRazorpayWebhookSignaturePayload = (input: {
   signature: string;
   secret?: string;
 }) => {
-  const secret = input.secret ?? ENV.RAZORPAY_WEBHOOK_SECRET;
-  if (!secret) {
-    return true;
-  }
+  const secret = requireSecret(
+    input.secret ?? ENV.RAZORPAY_WEBHOOK_SECRET,
+    "Razorpay webhook verification is not configured.",
+  );
 
   const expectedSignature = digest(input.rawBody, secret);
   return safeCompare(expectedSignature, input.signature);

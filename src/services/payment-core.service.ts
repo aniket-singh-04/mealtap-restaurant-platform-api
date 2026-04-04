@@ -793,12 +793,8 @@ export const listPaymentsForOrderService = async (
 };
 
 export const verifyRazorpayWebhookSignature = (rawBody: string, signature?: string) => {
-  if (!signature && ENV.RAZORPAY_WEBHOOK_SECRET) {
-    throw new AppError("Missing Razorpay signature", 401);
-  }
-
   if (!signature) {
-    return true;
+    throw new AppError("Missing Razorpay signature", 401);
   }
 
   return verifyRazorpayWebhookSignaturePayload({

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import {
   register,
   login,
@@ -30,15 +31,54 @@ import { authorize } from "../middlewares/authorize";
 import { UserRole } from "../types/userType";
 import checkAuth from "../middlewares/auth";
 import { protect } from "../middlewares/auth.middleware";
+import { normalizeEmail } from "../utils/security";
 
 const router = Router();
 
-router.post("/register", validate(registerSchema), register); // validation check baki hai register scema me
-router.post("/register/verify-otp", validate(verifyOtpSchema), verifyRegisterOtp);
-router.post("/login", validate(loginSchema), login);
-router.post("/login/verify-otp", validate(verifyOtpSchema), verifyLoginOtp);
-router.post("/forgot-password", validate(forgotPasswordSchema), forgotPassword);
-router.post("/reset-password", validate(resetPasswordSchema), resetPassword);
+const buildIdentityRateLimitKey = (body: Record<string, unknown>, ip: string) => {
+  const email =
+    typeof body.email === "string" && body.email.trim()
+      ? normalizeEmail(body.email)
+      : "";
+  const phone =
+    typeof body.phone === "string" ? body.phone.replace(/\D/g, "") : "";
+
+  return `${ip}:${email || phone || "anonymous"}`;
+};
+
+const authStartLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    buildIdentityRateLimitKey(req.body ?? {}, req.ip ?? "unknown"),
+});
+
+const authOtpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    `${req.ip ?? "unknown"}:${String(req.body?.challengeId ?? "challenge")}`,
+});
+
+const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 6,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    `${req.ip ?? "unknown"}:${String(req.body?.userId ?? "reset")}`,
+});
+
+router.post("/register", authStartLimiter, validate(registerSchema), register);
+router.post("/register/verify-otp", authOtpLimiter, validate(verifyOtpSchema), verifyRegisterOtp);
+router.post("/login", authStartLimiter, validate(loginSchema), login);
+router.post("/login/verify-otp", authOtpLimiter, validate(verifyOtpSchema), verifyLoginOtp);
+router.post("/forgot-password", authStartLimiter, validate(forgotPasswordSchema), forgotPassword);
+router.post("/reset-password", passwordResetLimiter, validate(resetPasswordSchema), resetPassword);
 router.post("/refresh", refresh);
 router.post("/logout",  logout);
 router.post(

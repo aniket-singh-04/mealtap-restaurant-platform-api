@@ -13,6 +13,7 @@ import analyticsRoutes from "./routes/analytics.routes";
 import adminRoutes from "./routes/admin/index.routes";
 import authRoutes from "./routes/auth.routes";
 import branchRoutes from "./routes/branch.routes";
+import contactRoutes from "./routes/contact.routes";
 import menuRoutes from "./routes/menu.routes";
 import orderRoutes from "./routes/order.routes";
 import paymentRoutes from "./routes/payment.routes";
@@ -85,6 +86,7 @@ export const createApp = (): Application => {
   );
 
   app.use(`${API_V1_PREFIX}/auth`, authRoutes);
+  app.use(`${API_V1_PREFIX}/contact`, contactRoutes);
   app.use("/api/admin", adminRoutes);
   app.use(`${API_V1_PREFIX}/admin`, adminRoutes);
   app.use(`${API_V1_PREFIX}/users`, userRoutes);

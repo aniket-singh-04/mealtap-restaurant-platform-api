@@ -1,12 +1,17 @@
 import type { Request } from "express";
 import { Types } from "mongoose";
 import { ENV } from "../config/env";
+import type {
+  SupportedPaymentConnectionBusinessCategory,
+  SupportedPaymentConnectionBusinessSubcategory,
+  SupportedPaymentConnectionBusinessType,
+} from "../constants/payment-connection";
 import { RestaurantModel } from "../model/restaurant.model";
 import { UserModel } from "../model/user.model";
 import type { IRestaurant } from "../types/restaurantTypes";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
-import { normalizeEmail } from "../utils/security";
+import { normalizeDigits, normalizeEmail, normalizeWhitespace } from "../utils/security";
 
 const getPlatformReviewStatus = (restaurant: Partial<IRestaurant> | null | undefined) =>
   restaurant?.platformReview?.status ?? "APPROVED";
@@ -15,9 +20,9 @@ const getPlatformSuspensionStatus = (restaurant: Partial<IRestaurant> | null | u
   restaurant?.platformSuspension?.status ?? "ACTIVE";
 
 type RestaurantPaymentConnectionOnboardingPayload = {
-  businessType: string;
-  businessCategory: string;
-  businessSubcategory: string;
+  businessType: SupportedPaymentConnectionBusinessType;
+  businessCategory: SupportedPaymentConnectionBusinessCategory;
+  businessSubcategory: SupportedPaymentConnectionBusinessSubcategory;
   customerFacingBusinessName?: string;
   businessAddress: {
     street1: string;
@@ -28,7 +33,7 @@ type RestaurantPaymentConnectionOnboardingPayload = {
     country: string;
   };
   legalInfo: {
-    pan: string;
+    pan?: string;
     gst?: string;
   };
   bankAccount: {
@@ -61,6 +66,94 @@ type RazorpayRouteProductConfig = {
   active_configuration?: Record<string, unknown>;
   requested_configuration?: Record<string, unknown>;
   requirements?: unknown;
+};
+
+type ApiFieldError = {
+  field: string;
+  message: string;
+};
+
+type ApiValidationDetails = {
+  formErrors: string[];
+  fieldErrors: ApiFieldError[];
+  provider?: "RAZORPAY_ROUTE";
+  code?: string;
+};
+
+const createValidationDetails = (
+  fieldErrors: ApiFieldError[] = [],
+  formErrors: string[] = [],
+  extras?: Partial<Omit<ApiValidationDetails, "formErrors" | "fieldErrors">>,
+): ApiValidationDetails => ({
+  formErrors,
+  fieldErrors,
+  ...extras,
+});
+
+const routeErrorFieldMap: Record<string, string> = {
+  email: "restaurant.supportEmail",
+  phone: "restaurant.supportPhone",
+  legal_business_name: "restaurant.legalName",
+  customer_facing_business_name: "customerFacingBusinessName",
+  business_type: "businessType",
+  contact_name: "stakeholder.name",
+  "profile.category": "businessCategory",
+  "profile.subcategory": "businessSubcategory",
+  "profile.addresses.registered.street": "businessAddress.street1",
+  "profile.addresses.registered.street1": "businessAddress.street1",
+  "profile.addresses.registered.street2": "businessAddress.street2",
+  "profile.addresses.registered.city": "businessAddress.city",
+  "profile.addresses.registered.state": "businessAddress.state",
+  "profile.addresses.registered.postal_code": "businessAddress.postalCode",
+  "profile.addresses.registered.country": "businessAddress.country",
+  "legal_info.pan": "legalInfo.pan",
+  "legal_info.gst": "legalInfo.gst",
+  name: "stakeholder.name",
+  "phone.primary": "stakeholder.phone",
+  "kyc.pan": "stakeholder.pan",
+  percentage_ownership: "stakeholder.percentageOwnership",
+  "addresses.residential.street": "stakeholder.address.street1",
+  "addresses.residential.street1": "stakeholder.address.street1",
+  "addresses.residential.street2": "stakeholder.address.street2",
+  "addresses.residential.city": "stakeholder.address.city",
+  "addresses.residential.state": "stakeholder.address.state",
+  "addresses.residential.postal_code": "stakeholder.address.postalCode",
+  "addresses.residential.country": "stakeholder.address.country",
+  "settlements.account_number": "bankAccount.accountNumber",
+  "settlements.ifsc_code": "bankAccount.ifscCode",
+  "settlements.beneficiary_name": "bankAccount.beneficiaryName",
+  tnc_accepted: "acceptTerms",
+};
+
+const mapRouteErrorField = (field?: string) => {
+  if (!field) {
+    return undefined;
+  }
+
+  return routeErrorFieldMap[field] ?? field;
+};
+
+const getEffectiveBusinessPan = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) =>
+  payload.businessType === "proprietorship"
+    ? payload.stakeholder.pan
+    : payload.legalInfo.pan ?? payload.stakeholder.pan;
+
+const buildLinkedAccountLegalInfo = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => {
+  const legalInfo: Record<string, string> = {};
+
+  if (payload.businessType === "partnership") {
+    legalInfo.pan = getEffectiveBusinessPan(payload);
+  }
+
+  if (payload.legalInfo.gst) {
+    legalInfo.gst = payload.legalInfo.gst;
+  }
+
+  return Object.keys(legalInfo).length > 0 ? legalInfo : undefined;
 };
 
 const toRestaurantObjectId = (restaurantId: string) => {
@@ -138,13 +231,31 @@ const mapRouteApiError = async (response: Response) => {
     payload = null;
   }
 
+  const providerError =
+    payload?.error && typeof payload.error === "object" ? payload.error : undefined;
   const message =
-    payload?.error?.description ??
+    providerError?.description ??
     payload?.description ??
     payload?.message ??
     "Razorpay Route request failed.";
 
-  return new AppError(message, response.status >= 400 && response.status < 500 ? response.status : 502, payload);
+  const mappedField = mapRouteErrorField(
+    typeof providerError?.field === "string" ? providerError.field : undefined,
+  );
+  const details = createValidationDetails(
+    mappedField ? [{ field: mappedField, message }] : [],
+    mappedField ? [] : [message],
+    {
+      provider: "RAZORPAY_ROUTE",
+      code: typeof providerError?.code === "string" ? providerError.code : undefined,
+    },
+  );
+
+  return new AppError(
+    message,
+    response.status >= 400 && response.status < 500 ? response.status : 502,
+    details,
+  );
 };
 
 const razorpayRouteRequest = async <T,>(
@@ -449,16 +560,35 @@ const buildPaymentConnectionOnboardingLink = () =>
   `${ENV.APP_BASE_URL.replace(/\/+$/, "")}/admin/subscriptions`;
 
 const assertRestaurantPaymentConnectionPrerequisites = (restaurant: any) => {
-  if (!restaurant.name?.trim()) {
-    throw new AppError("Restaurant name is required before starting payment onboarding.", 400);
+  const fieldErrors: ApiFieldError[] = [];
+
+  if (!normalizeWhitespace(restaurant.name ?? "")) {
+    fieldErrors.push({
+      field: "restaurant.name",
+      message: "Restaurant name is required before starting payment onboarding.",
+    });
   }
 
   if (!restaurant.supportEmail?.trim()) {
-    throw new AppError("Add the restaurant support email before starting payment onboarding.", 400);
+    fieldErrors.push({
+      field: "restaurant.supportEmail",
+      message: "Add the restaurant support email before starting payment onboarding.",
+    });
   }
 
-  if (!restaurant.supportPhone?.trim()) {
-    throw new AppError("Add the restaurant support phone before starting payment onboarding.", 400);
+  if (!/^[0-9]{10}$/.test(normalizeDigits(restaurant.supportPhone ?? ""))) {
+    fieldErrors.push({
+      field: "restaurant.supportPhone",
+      message: "Add a valid 10-digit restaurant support phone before starting payment onboarding.",
+    });
+  }
+
+  if (fieldErrors.length > 0) {
+    throw new AppError(
+      fieldErrors[0]?.message ?? "Restaurant details are incomplete.",
+      400,
+      createValidationDetails(fieldErrors),
+    );
   }
 };
 
@@ -488,41 +618,69 @@ const createLinkedAccountForRestaurant = async (
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
 ) => {
+  const legalInfo = buildLinkedAccountLegalInfo(payload);
   const account = await razorpayRouteRequest<{ id: string }>("POST", "/v2/accounts", {
     type: "route",
     email: restaurant.supportEmail,
     phone: restaurant.supportPhone,
-    reference_id: `r_${Date.now().toString().slice(-10)}`,
     legal_business_name: restaurant.legalName || restaurant.name,
     customer_facing_business_name:
-      payload.customerFacingBusinessName?.trim() || restaurant.name,
-    business_type: payload.businessType.trim(),
-    contact_name: payload.stakeholder.name.trim(),
+      payload.customerFacingBusinessName || restaurant.name,
+    business_type: payload.businessType,
+    contact_name: payload.stakeholder.name,
     profile: {
-      category: payload.businessCategory.trim(),
-      subcategory: payload.businessSubcategory.trim(),
+      category: payload.businessCategory,
+      subcategory: payload.businessSubcategory,
       addresses: {
         registered: {
-          street1: payload.businessAddress.street1.trim(),
-          ...(payload.businessAddress.street2?.trim()
-            ? { street2: payload.businessAddress.street2.trim() }
+          street1: payload.businessAddress.street1,
+          ...(payload.businessAddress.street2
+            ? { street2: payload.businessAddress.street2 }
             : {}),
-          city: payload.businessAddress.city.trim(),
-          state: payload.businessAddress.state.trim(),
-          postal_code: payload.businessAddress.postalCode.trim(),
+          city: payload.businessAddress.city,
+          state: payload.businessAddress.state,
+          postal_code: payload.businessAddress.postalCode,
           country: normalizeCountry(payload.businessAddress.country),
         },
       },
     },
-    legal_info: {
-      pan: payload.legalInfo.pan.trim().toUpperCase(),
-      ...(payload.legalInfo.gst?.trim()
-        ? { gst: payload.legalInfo.gst.trim().toUpperCase() }
-        : {}),
-    },
+    ...(legalInfo ? { legal_info: legalInfo } : {}),
   });
 
   return account.id;
+};
+
+const updateLinkedAccountForRestaurant = async (
+  accountId: string,
+  restaurant: any,
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => {
+  const legalInfo = buildLinkedAccountLegalInfo(payload);
+
+  return razorpayRouteRequest("PATCH", `/v2/accounts/${accountId}`, {
+    phone: restaurant.supportPhone,
+    legal_business_name: restaurant.legalName || restaurant.name,
+    customer_facing_business_name:
+      payload.customerFacingBusinessName || restaurant.name,
+    contact_name: payload.stakeholder.name,
+    profile: {
+      category: payload.businessCategory,
+      subcategory: payload.businessSubcategory,
+      addresses: {
+        registered: {
+          street1: payload.businessAddress.street1,
+          ...(payload.businessAddress.street2
+            ? { street2: payload.businessAddress.street2 }
+            : {}),
+          city: payload.businessAddress.city,
+          state: payload.businessAddress.state,
+          postal_code: payload.businessAddress.postalCode,
+          country: normalizeCountry(payload.businessAddress.country),
+        },
+      },
+    },
+    ...(legalInfo ? { legal_info: legalInfo } : {}),
+  });
 };
 
 const createStakeholderForRestaurant = async (
@@ -533,28 +691,28 @@ const createStakeholderForRestaurant = async (
     "POST",
     `/v2/accounts/${accountId}/stakeholders`,
     {
-      name: payload.stakeholder.name.trim(),
-      email: payload.stakeholder.email.trim().toLowerCase(),
+      name: payload.stakeholder.name,
+      email: payload.stakeholder.email,
       kyc: {
-        pan: payload.stakeholder.pan.trim().toUpperCase(),
+        pan: payload.stakeholder.pan,
       },
       relationship: {
         director: true,
         executive: true,
       },
       phone: {
-        primary: payload.stakeholder.phone.trim(),
+        primary: payload.stakeholder.phone,
       },
       percentage_ownership: payload.stakeholder.percentageOwnership,
       addresses: {
         residential: {
-          street: payload.stakeholder.address.street1.trim(),
-          ...(payload.stakeholder.address.street2?.trim()
-            ? { street2: payload.stakeholder.address.street2.trim() }
+          street: payload.stakeholder.address.street1,
+          ...(payload.stakeholder.address.street2
+            ? { street2: payload.stakeholder.address.street2 }
             : {}),
-          city: payload.stakeholder.address.city.trim(),
-          state: payload.stakeholder.address.state.trim(),
-          postal_code: payload.stakeholder.address.postalCode.trim(),
+          city: payload.stakeholder.address.city,
+          state: payload.stakeholder.address.state,
+          postal_code: payload.stakeholder.address.postalCode,
           country: normalizeCountry(payload.stakeholder.address.country),
         },
       },
@@ -563,6 +721,42 @@ const createStakeholderForRestaurant = async (
 
   return stakeholder.id;
 };
+
+const updateStakeholderForRestaurant = async (
+  accountId: string,
+  stakeholderId: string,
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) =>
+  razorpayRouteRequest(
+    "PATCH",
+    `/v2/accounts/${accountId}/stakeholders/${stakeholderId}`,
+    {
+      name: payload.stakeholder.name,
+      kyc: {
+        pan: payload.stakeholder.pan,
+      },
+      relationship: {
+        director: true,
+        executive: true,
+      },
+      phone: {
+        primary: payload.stakeholder.phone,
+      },
+      percentage_ownership: payload.stakeholder.percentageOwnership,
+      addresses: {
+        residential: {
+          street: payload.stakeholder.address.street1,
+          ...(payload.stakeholder.address.street2
+            ? { street2: payload.stakeholder.address.street2 }
+            : {}),
+          city: payload.stakeholder.address.city,
+          state: payload.stakeholder.address.state,
+          postal_code: payload.stakeholder.address.postalCode,
+          country: normalizeCountry(payload.stakeholder.address.country),
+        },
+      },
+    },
+  );
 
 const requestRouteProductConfig = async (accountId: string) =>
   razorpayRouteRequest<RazorpayRouteProductConfig>(
@@ -584,9 +778,9 @@ const updateRouteProductConfig = async (
     `/v2/accounts/${accountId}/products/${productConfigId}`,
     {
       settlements: {
-        account_number: payload.bankAccount.accountNumber.trim(),
-        ifsc_code: payload.bankAccount.ifscCode.trim().toUpperCase(),
-        beneficiary_name: payload.bankAccount.beneficiaryName.trim(),
+        account_number: payload.bankAccount.accountNumber,
+        ifsc_code: payload.bankAccount.ifscCode,
+        beneficiary_name: payload.bankAccount.beneficiaryName,
       },
       tnc_accepted: payload.acceptTerms,
     },
@@ -658,6 +852,8 @@ export const startRestaurantPaymentConnectionService = async (
   if (!routeAccountId) {
     routeAccountId = await createLinkedAccountForRestaurant(restaurant, payload);
     await persistPaymentConnectionDraft(restaurant, { routeAccountId });
+  } else {
+    await updateLinkedAccountForRestaurant(routeAccountId, restaurant, payload);
   }
 
   let stakeholderId = restaurant.paymentConnection?.stakeholderId;
@@ -667,6 +863,8 @@ export const startRestaurantPaymentConnectionService = async (
       routeAccountId,
       stakeholderId,
     });
+  } else {
+    await updateStakeholderForRestaurant(routeAccountId, stakeholderId, payload);
   }
 
   let productConfigId = restaurant.paymentConnection?.productConfigId;
@@ -704,9 +902,9 @@ export const startRestaurantPaymentConnectionService = async (
     lastSubmittedAt: new Date(),
     metadata: {
       ...(restaurant.paymentConnection?.metadata ?? {}),
-      businessType: payload.businessType.trim(),
-      businessCategory: payload.businessCategory.trim(),
-      businessSubcategory: payload.businessSubcategory.trim(),
+      businessType: payload.businessType,
+      businessCategory: payload.businessCategory,
+      businessSubcategory: payload.businessSubcategory,
       linkedAccountMode: "route",
     },
   };

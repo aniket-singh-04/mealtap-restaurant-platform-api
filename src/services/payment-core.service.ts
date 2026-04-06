@@ -208,6 +208,29 @@ const getDueAmountForPurpose = (
   return 0;
 };
 
+const isOnlineUpfrontMode = (mode?: PaymentCollectionMode) =>
+  mode === PaymentCollectionMode.ONLINE_ADVANCE || mode === PaymentCollectionMode.ONLINE_FULL;
+
+const buildCheckoutDescription = (input: {
+  purpose: PaymentPurpose;
+  mode?: PaymentCollectionMode;
+}) => {
+  if (input.purpose === PaymentPurpose.FINAL_SETTLEMENT) {
+    return "Order final settlement";
+  }
+
+  if (input.mode === PaymentCollectionMode.ONLINE_FULL) {
+    return "Order full payment";
+  }
+
+  return "Order advance payment";
+};
+
+const buildPlacedAfterPaymentReason = (mode?: PaymentCollectionMode) =>
+  mode === PaymentCollectionMode.ONLINE_FULL
+    ? "Full online payment completed"
+    : "Advance payment threshold satisfied";
+
 export const initiatePaymentService = async (input: {
   actor: Express.AuthUser | undefined;
   orderId: string;
@@ -227,7 +250,7 @@ export const initiatePaymentService = async (input: {
 
   if (
     input.purpose === PaymentPurpose.ADVANCE &&
-    order.paymentSnapshot?.mode !== PaymentCollectionMode.ONLINE_ADVANCE
+    !isOnlineUpfrontMode(order.paymentSnapshot?.mode)
   ) {
     throw new AppError("Advance payment is not applicable for this order", 400);
   }
@@ -272,6 +295,10 @@ export const initiatePaymentService = async (input: {
         amount: existingAttempt.amount,
         currency: existingAttempt.currency,
         orderId: existingAttempt.providerOrderId ?? existingAttempt.providerRefId,
+        description: buildCheckoutDescription({
+          purpose: input.purpose,
+          mode: order.paymentSnapshot?.mode,
+        }),
       },
     };
   }
@@ -363,7 +390,10 @@ export const initiatePaymentService = async (input: {
       currency: "INR",
       orderId: providerOrderId,
       name: ENV.APP_NAME,
-      description: `Order ${input.purpose.toLowerCase().replace(/_/g, " ")}`,
+      description: buildCheckoutDescription({
+        purpose: input.purpose,
+        mode: order.paymentSnapshot?.mode,
+      }),
       notes: {
         orderId: order._id.toString(),
         purpose: input.purpose,
@@ -502,7 +532,7 @@ export const capturePaymentAttemptService = async (input: {
           state: OrderStatus.PLACED,
           actor: "system",
           timestamp: new Date(),
-          reason: "Advance payment threshold satisfied",
+          reason: buildPlacedAfterPaymentReason(order.paymentSnapshot.mode),
         });
       }
     }

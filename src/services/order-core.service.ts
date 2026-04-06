@@ -8,6 +8,7 @@ import { PaymentAttemptModel } from "../model/paymentAttempt.model";
 import { RestaurantModel } from "../model/restaurant.model";
 import { TableModel, TableStatus } from "../model/table.model";
 import {
+  creatablePaymentCollectionModes,
   CreateOrderBody,
   ModifyOrderBody,
   OrderItemSnapshot,
@@ -313,6 +314,13 @@ const buildPaymentSummary = (plain: any) => {
   const remainingDue = plain.paymentSnapshot?.remainingDue ?? 0;
   const readySettlementRequired =
     plain.OrderStatus === OrderStatus.READY && remainingDue > 0;
+  const canInitiateOnlineUpfrontPayment =
+    plain.OrderStatus === OrderStatus.AWAITING_ADVANCE_PAYMENT &&
+    [
+      PaymentCollectionMode.ONLINE_ADVANCE,
+      PaymentCollectionMode.ONLINE_FULL,
+    ].includes(mode) &&
+    remainingDue > 0;
 
   return plain.paymentSnapshot
     ? {
@@ -322,10 +330,7 @@ const buildPaymentSummary = (plain: any) => {
         remainingDue,
         settlementStatus: plain.paymentSnapshot.settlementStatus,
         readySettlementRequired,
-        canInitiateAdvancePayment:
-          plain.OrderStatus === OrderStatus.AWAITING_ADVANCE_PAYMENT &&
-          mode === PaymentCollectionMode.ONLINE_ADVANCE &&
-          remainingDue > 0,
+        canInitiateAdvancePayment: canInitiateOnlineUpfrontPayment,
         canInitiateFinalOnlinePayment: readySettlementRequired,
         canConfirmCash:
           (plain.OrderStatus === OrderStatus.AWAITING_CASH_CONFIRMATION &&
@@ -412,6 +417,10 @@ export const createOrderService = async (
     throw new AppError("Only customers and staff can create orders", 403);
   }
 
+  if (!creatablePaymentCollectionModes.includes(payload.paymentMode)) {
+    throw new AppError("This payment mode is no longer available", 400);
+  }
+
   const restaurantId = toObjectId(payload.restaurantId, "restaurantId");
   const branchId = toObjectId(payload.branchId, "branchId");
   const tableId =
@@ -466,21 +475,22 @@ export const createOrderService = async (
   const advanceRequired =
     payload.paymentMode === PaymentCollectionMode.ONLINE_ADVANCE
       ? Math.ceil((totalsSnapshot.grandTotal * advancePercentBps) / 10000)
+      : payload.paymentMode === PaymentCollectionMode.ONLINE_FULL
+        ? totalsSnapshot.grandTotal
       : payload.paymentMode === PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF
         ? totalsSnapshot.grandTotal
         : 0;
 
   const status =
-    payload.paymentMode === PaymentCollectionMode.ONLINE_ADVANCE
+    payload.paymentMode === PaymentCollectionMode.ONLINE_ADVANCE ||
+    payload.paymentMode === PaymentCollectionMode.ONLINE_FULL
       ? OrderStatus.AWAITING_ADVANCE_PAYMENT
       : payload.paymentMode === PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF
         ? OrderStatus.AWAITING_CASH_CONFIRMATION
         : OrderStatus.PLACED;
 
   const paymentStatus =
-    payload.paymentMode === PaymentCollectionMode.SETTLE_ON_READY
-      ? PaymentStatus.NO_PAID
-      : PaymentStatus.PENDING;
+    PaymentStatus.PENDING;
 
   const session = await mongoose.startSession();
   let order: any = null;
@@ -514,9 +524,6 @@ export const createOrderService = async (
           actor: actor.role === UserRole.STAFF ? "staff" : "customer",
           actorId: actor._id,
           timestamp: new Date(),
-          ...(payload.paymentMode === PaymentCollectionMode.SETTLE_ON_READY
-            ? { reason: "Customer selected final settlement on ready" }
-            : {}),
         },
       ],
     };

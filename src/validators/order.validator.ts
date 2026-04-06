@@ -1,16 +1,13 @@
 import { z } from "zod";
 import {
+  creatablePaymentCollectionModes,
   OrderStatus,
   OrderType,
-  PaymentCollectionMode,
 } from "../types/orderTypes";
 
 const orderTypeValues = Object.values(OrderType) as [string, ...string[]];
 const orderStatusValues = Object.values(OrderStatus) as [string, ...string[]];
-const paymentModeValues = Object.values(PaymentCollectionMode) as [
-  string,
-  ...string[],
-];
+const paymentModeValues = creatablePaymentCollectionModes;
 
 const orderItemSchema = z.object({
   menuId: z.string().min(1, "Menu ID is required"),
@@ -32,7 +29,7 @@ export const createOrderSchema = z.object({
     branchId: z.string().min(1, "Branch ID is required"),
     tableId: z.string().min(1, "Table ID is required").optional(),
     orderType: z.enum(orderTypeValues, "Invalid order type"),
-    paymentMode: z.enum(paymentModeValues, "Invalid payment mode"),
+    paymentMode: z.enum(paymentModeValues, "Choose a supported payment mode"),
     notes: z.string().max(500).optional(),
     items: z.array(orderItemSchema).min(1, "At least one order item is required"),
   }).superRefine((value, ctx) => {

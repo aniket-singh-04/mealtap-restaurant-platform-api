@@ -22,6 +22,7 @@ export const sendMail = async (payload: {
   subject: string;
   html: string;
   text?: string;
+  replyTo?: string;
 }) =>
   transport.sendMail({
     from: ENV.EMAIL_FROM,

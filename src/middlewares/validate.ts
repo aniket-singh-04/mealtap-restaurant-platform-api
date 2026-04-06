@@ -36,6 +36,24 @@ export const validate =
       });
     }
 
+    const parsedRequest = result.data as {
+      body?: unknown;
+      params?: unknown;
+      query?: unknown;
+    };
+
+    if (parsedRequest.body !== undefined) {
+      req.body = parsedRequest.body as typeof req.body;
+    }
+
+    if (parsedRequest.params !== undefined) {
+      req.params = parsedRequest.params as typeof req.params;
+    }
+
+    if (parsedRequest.query !== undefined) {
+      req.query = parsedRequest.query as typeof req.query;
+    }
+
     next();
   };
 

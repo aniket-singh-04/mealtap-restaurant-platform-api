@@ -12,9 +12,19 @@ export enum OrderSource {
 
 export enum PaymentCollectionMode {
   ONLINE_ADVANCE = "ONLINE_ADVANCE",
+  ONLINE_FULL = "ONLINE_FULL",
   CASH_CONFIRMED_BY_STAFF = "CASH_CONFIRMED_BY_STAFF",
   SETTLE_ON_READY = "SETTLE_ON_READY",
 }
+
+export const creatablePaymentCollectionModes = [
+  PaymentCollectionMode.ONLINE_ADVANCE,
+  PaymentCollectionMode.ONLINE_FULL,
+  PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF,
+] as const;
+
+export type CreatablePaymentCollectionMode =
+  (typeof creatablePaymentCollectionModes)[number];
 
 export enum OrderStatus {
   CREATED = "CREATED",
@@ -129,5 +139,5 @@ export interface CreateOrderBody extends ModifyOrderBody {
   branchId: string;
   tableId?: string;
   orderType: OrderType;
-  paymentMode: PaymentCollectionMode;
+  paymentMode: CreatablePaymentCollectionMode;
 }

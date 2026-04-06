@@ -9,6 +9,24 @@ export const generateOpaqueToken = (size = 48) =>
 export const normalizeEmail = (email: string) =>
   email.trim().toLowerCase();
 
+export const normalizeWhitespace = (value: string) =>
+  value.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+
+export const normalizeOptionalText = (value?: string | null) => {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const normalized = normalizeWhitespace(value);
+  return normalized || undefined;
+};
+
+export const normalizeAlphaNumericCode = (value: string) =>
+  normalizeWhitespace(value).toUpperCase();
+
+export const normalizeDigits = (value: string) =>
+  value.replace(/\D/g, "");
+
 export const slugify = (value: string) =>
   value
     .trim()

@@ -64,6 +64,7 @@ export const ENV = {
   SMTP_USER: process.env.SMTP_USER ?? "",
   SMTP_PASS: process.env.SMTP_PASS ?? "",
   EMAIL_FROM: getEnv("EMAIL_FROM", "no-reply@restaurant.local"),
+  PLATFORM_OWNER_EMAIL: process.env.PLATFORM_OWNER_EMAIL ?? process.env.OWNER_EMAIL ?? "",
   AWS_REGION: getEnv("AWS_REGION", "ap-south-1"),
   S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
 };

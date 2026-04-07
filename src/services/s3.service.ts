@@ -68,3 +68,28 @@ export const deleteStoredObject = async (key: string) => {
     }),
   );
 };
+
+export const putPrivateObject = async (input: {
+  key: string;
+  body: Buffer;
+  contentType: string;
+}) => {
+  if (!hasS3Config) {
+    return {
+      key: input.key,
+    };
+  }
+
+  await client.send(
+    new PutObjectCommand({
+      Bucket: ENV.S3_PRIVATE_BUCKET,
+      Key: input.key,
+      Body: input.body,
+      ContentType: input.contentType,
+    }),
+  );
+
+  return {
+    key: input.key,
+  };
+};

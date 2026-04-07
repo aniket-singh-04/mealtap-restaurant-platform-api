@@ -86,3 +86,19 @@ export const menuIdSchema = z.object({
     menuId: z.string().trim().min(1, "Menu ID is required"),
   }),
 });
+
+export const menuRatingCreateSchema = z.object({
+  params: z.object({
+    menuId: z.string().trim().min(1, "Menu ID is required"),
+  }),
+  body: z.object({
+    rating: z.coerce.number().int().min(1).max(5),
+    review: z.string().trim().max(500).optional(),
+  }),
+});
+
+export const menuRatingMeSchema = z.object({
+  params: z.object({
+    menuId: z.string().trim().min(1, "Menu ID is required"),
+  }),
+});

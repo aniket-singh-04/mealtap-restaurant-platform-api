@@ -27,6 +27,12 @@ export interface IRestaurant {
     requirements?: string[];
     lastSubmittedAt?: Date;
     lastSyncedAt?: Date;
+    operationLock?: {
+      token?: string;
+      operationType?: string;
+      acquiredAt?: Date | null;
+      expiresAt?: Date | null;
+    } | null;
     metadata?: Record<string, unknown>;
   };
   platformReview?: {

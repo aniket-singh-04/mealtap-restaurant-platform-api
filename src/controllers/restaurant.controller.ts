@@ -6,6 +6,7 @@ import {
   getRestaurantPaymentConnectionService,
   getRestaurantByIdService,
   getAllRestaurantsService,
+  previewRestaurantPaymentConnectionService,
   startRestaurantPaymentConnectionService,
   updateRestaurantService,
   toggleRestaurantStatusService,
@@ -146,6 +147,21 @@ export const startRestaurantPaymentConnection = asyncHandler(
     res.status(200).json({
       success: true,
       message: "Razorpay Route onboarding submitted",
+      data,
+    });
+  },
+);
+
+export const previewRestaurantPaymentConnection = asyncHandler(
+  async (req: Request<{ restaurantId: string }>, res: Response) => {
+    const data = await previewRestaurantPaymentConnectionService(
+      req,
+      req.params.restaurantId,
+      req.body,
+    );
+
+    res.status(200).json({
+      success: true,
       data,
     });
   },

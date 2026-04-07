@@ -97,7 +97,12 @@ const BranchSchema = new Schema<IBranch>(
     tableCount:{
       type : Number,
       default: 1
-    }
+    },
+    maxTableCount: {
+      type: Number,
+      min: 1,
+      default: 1,
+    },
   },
   {
     timestamps: true,

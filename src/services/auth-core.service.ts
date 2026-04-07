@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import type { Request } from "express";
-import { randomUUID } from "crypto";
+import { randomInt, randomUUID } from "crypto";
 import { Types } from "mongoose";
 import { ENV } from "../config/env";
 import { EmailVerificationTokenModel } from "../model/emailVerificationToken.model";
@@ -35,7 +35,7 @@ const REFRESH_ISSUER = `${ENV.APP_NAME}-refresh`;
 const getExpiryDate = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
 const getOtpExpiryDate = () => new Date(Date.now() + ENV.OTP_TTL_MINUTES * 60 * 1000);
 
-const buildOtpCode = () => `${Math.floor(100000 + Math.random() * 900000)}`;
+const buildOtpCode = () => randomInt(0, 1_000_000).toString().padStart(6, "0");
 
 const maskEmail = (email: string) => {
   const [localPart, domain] = email.split("@");
@@ -48,6 +48,15 @@ const maskEmail = (email: string) => {
   }
 
   return `${localPart[0]}${"*".repeat(Math.max(localPart.length - 2, 1))}${localPart.slice(-1)}@${domain}`;
+};
+
+const getScopedAvatarUrl = async (userId: string, s3Key?: string) => {
+  const normalizedKey = s3Key?.trim();
+  if (!normalizedKey || !normalizedKey.startsWith(`users/${userId}/avatar/`)) {
+    return "";
+  }
+
+  return getSignedReadUrl(normalizedKey);
 };
 
 const normalizeJwtError = (
@@ -110,7 +119,6 @@ const createOtpChallenge = async (input: {
   metadata?: Record<string, unknown>;
 }) => {
   const otp = buildOtpCode();
-  console.log(otp)
 
   await OtpChallengeModel.deleteMany({
     email: input.email,
@@ -223,7 +231,7 @@ export const serializeUser = async (user: {
       : { _id: branch._id.toString(), name: branch.name ?? "Branch" },
   ),
   gstNumber: user.gstNumber,
-  imageUrl: user.avatar?.s3Key ? await getSignedReadUrl(user.avatar.s3Key) : "",
+  imageUrl: await getScopedAvatarUrl(user._id.toString(), user.avatar?.s3Key),
   emailVerifiedAt: user.emailVerifiedAt ?? null,
   status: user.status ?? UserStatus.ACTIVE,
 });
@@ -597,7 +605,13 @@ export const refreshSessionService = async (refreshToken: string) => {
     path: "branchIds",
     select: "name _id",
   });
-  if (!user || !user.isActive || user.deletedAt || user.blockedAt) {
+  if (
+    !user ||
+    !user.isActive ||
+    user.status === UserStatus.DISABLED ||
+    user.deletedAt ||
+    user.blockedAt
+  ) {
     throw new AppError("User not found", 401);
   }
 
@@ -626,7 +640,13 @@ export const authMeService = async (accessToken: string) => {
     .select("-password")
     .populate({ path: "branchIds", select: "name _id" });
 
-  if (!user || !user.isActive || user.deletedAt || user.blockedAt) {
+  if (
+    !user ||
+    !user.isActive ||
+    user.status === UserStatus.DISABLED ||
+    user.deletedAt ||
+    user.blockedAt
+  ) {
     throw new AppError("Unauthorized", 401);
   }
 

@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../utils/AppError";
 import { UserModel } from "../model/user.model";
 import { verifyAccessToken } from "../services/auth-core.service";
+import { UserStatus } from "../types/userType";
 
 export const protect = async (
   req: Request,
@@ -25,8 +26,14 @@ export const protect = async (
     const payload = verifyAccessToken(token);
 
     const user = await UserModel.findById(payload.userId);
-    if (!user || user.deletedAt || user.blockedAt) {
-      return next(new AppError("User no longer exists", 401));
+    if (
+      !user ||
+      !user.isActive ||
+      user.status === UserStatus.DISABLED ||
+      user.deletedAt ||
+      user.blockedAt
+    ) {
+      return next(new AppError("Unauthorized", 401));
     }
 
     req.user = {

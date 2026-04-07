@@ -1,4 +1,5 @@
 import { model, Schema } from "mongoose";
+import { TableOccupancyStatus } from "../types/platformTypes";
 
 export enum TableStatus {
   ACTIVE = "ACTIVE",
@@ -46,6 +47,31 @@ const TableSchema = new Schema(
       default: TableStatus.ACTIVE,
       index: true,
     },
+    occupancyStatus: {
+      type: String,
+      enum: Object.values(TableOccupancyStatus),
+      default: TableOccupancyStatus.FREE,
+      index: true,
+    },
+    activeOrderId: {
+      type: Schema.Types.ObjectId,
+      ref: "Order",
+      index: true,
+    },
+    occupiedAt: {
+      type: Date,
+    },
+    cooldownEndsAt: {
+      type: Date,
+      index: true,
+    },
+    occupancyVersion: {
+      type: Number,
+      default: 0,
+    },
+    lastReleasedAt: {
+      type: Date,
+    },
   },
   {
     timestamps: true,
@@ -54,5 +80,6 @@ const TableSchema = new Schema(
 );
 
 TableSchema.index({ branchId: 1, tableNumber: 1 }, { unique: true });
+TableSchema.index({ branchId: 1, occupancyStatus: 1, cooldownEndsAt: 1 });
 
 export const TableModel = model("Table", TableSchema);

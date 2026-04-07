@@ -1,0 +1,50 @@
+export enum TableOccupancyStatus {
+  FREE = "FREE",
+  OCCUPIED = "OCCUPIED",
+  COOLDOWN = "COOLDOWN",
+}
+
+export enum ReportPeriodType {
+  DAILY = "DAILY",
+  WEEKLY = "WEEKLY",
+  MONTHLY = "MONTHLY",
+  YEARLY = "YEARLY",
+}
+
+export enum ReportArtifactStatus {
+  PENDING = "PENDING",
+  GENERATING = "GENERATING",
+  READY = "READY",
+  FAILED = "FAILED",
+  EXPIRED = "EXPIRED",
+}
+
+export enum BackgroundJobType {
+  REFUND_PROCESS = "REFUND_PROCESS",
+  TABLE_AUTO_RELEASE = "TABLE_AUTO_RELEASE",
+  REPORT_GENERATE = "REPORT_GENERATE",
+  REPORT_RETENTION_CLEANUP = "REPORT_RETENTION_CLEANUP",
+}
+
+export enum BackgroundJobStatus {
+  PENDING = "PENDING",
+  RUNNING = "RUNNING",
+  COMPLETED = "COMPLETED",
+  FAILED = "FAILED",
+}
+
+export enum RefundActionType {
+  CREATED = "CREATED",
+  PROCESSING = "PROCESSING",
+  PROVIDER_REQUESTED = "PROVIDER_REQUESTED",
+  RETRY_SCHEDULED = "RETRY_SCHEDULED",
+  COMPLETED = "COMPLETED",
+  FAILED = "FAILED",
+  MANUAL_REVIEW_REQUIRED = "MANUAL_REVIEW_REQUIRED",
+}
+
+export enum OnboardingUpdateMode {
+  PATCH = "PATCH",
+  REINITIATE = "REINITIATE",
+}
+

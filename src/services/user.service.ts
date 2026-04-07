@@ -22,6 +22,13 @@ import {
 
 const MANAGED_ROLES = [UserRole.BRANCH_OWNER, UserRole.STAFF] as const;
 type ManagedRole = (typeof MANAGED_ROLES)[number];
+const ALLOWED_IMAGE_CONTENT_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+]);
 
 export interface ManagedUserResponse {
   id: string;
@@ -110,6 +117,39 @@ const normalizePhone = (phone: string) => {
   }
 
   return trimmedPhone;
+};
+
+const normalizeContentType = (value: string) => value.trim().toLowerCase();
+
+const assertAllowedImageContentType = (contentType: string) => {
+  const normalized = normalizeContentType(contentType);
+  if (!ALLOWED_IMAGE_CONTENT_TYPES.has(normalized)) {
+    throw new AppError(
+      "Only JPEG, PNG, WebP, GIF, and AVIF image uploads are allowed.",
+      400,
+    );
+  }
+
+  return normalized;
+};
+
+const assertAvatarStorageKey = (userId: string, s3Key: string) => {
+  const normalizedKey = s3Key.trim();
+  const allowedPrefix = `users/${userId}/avatar/`;
+  if (!normalizedKey.startsWith(allowedPrefix)) {
+    throw new AppError("Invalid avatar object key.", 400);
+  }
+
+  return normalizedKey;
+};
+
+const getScopedAvatarUrl = async (userId: string, s3Key?: string) => {
+  const normalizedKey = s3Key?.trim();
+  if (!normalizedKey || !normalizedKey.startsWith(`users/${userId}/avatar/`)) {
+    return "";
+  }
+
+  return getSignedReadUrl(normalizedKey);
 };
 
 const validatePasswordStrength = (password: string) => {
@@ -213,7 +253,7 @@ const serializeAuthenticatedUser = async (user: {
       : { _id: branch._id.toString(), name: branch.name ?? "Branch" },
   ),
   gstNumber: user.gstNumber,
-  imageUrl: user.avatar?.s3Key ? await getSignedReadUrl(user.avatar.s3Key) : "",
+  imageUrl: await getScopedAvatarUrl(user._id.toString(), user.avatar?.s3Key),
   emailVerifiedAt: user.emailVerifiedAt ?? null,
   status: user.status,
 });
@@ -630,16 +670,14 @@ export const createUserAvatarUploadUrlService = async (
     throw new AppError("Unauthorized", 401);
   }
 
-  if (!input.contentType.trim().startsWith("image/")) {
-    throw new AppError("Only image uploads are allowed.", 400);
-  }
+  const contentType = assertAllowedImageContentType(input.contentType);
 
   const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9.\-_]/g, "-");
   const key = `users/${currentUserId}/avatar/${Date.now()}-${sanitizedFileName}`;
 
   return getSignedUploadUrl({
     key,
-    contentType: input.contentType,
+    contentType,
   });
 };
 
@@ -658,6 +696,8 @@ export const saveUserAvatarService = async (
     throw new AppError("s3Key is required", 400);
   }
 
+  const nextAvatarKey = assertAvatarStorageKey(currentUserId, input.s3Key);
+
   const user = await UserModel.findById(currentUserId).populate({
     path: "branchIds",
     select: "name _id",
@@ -669,12 +709,16 @@ export const saveUserAvatarService = async (
 
   const previousKey = user.avatar?.s3Key?.trim();
   user.avatar = {
-    s3Key: input.s3Key.trim(),
+    s3Key: nextAvatarKey,
     updatedAt: new Date(),
   };
   await user.save();
 
-  if (previousKey && previousKey !== input.s3Key.trim()) {
+  if (
+    previousKey &&
+    previousKey !== nextAvatarKey &&
+    previousKey.startsWith(`users/${currentUserId}/avatar/`)
+  ) {
     await deleteStoredObject(previousKey).catch(() => undefined);
   }
 

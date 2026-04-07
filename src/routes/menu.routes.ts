@@ -7,6 +7,8 @@ import {
   updateMenu,
   getMenuById,
   createMenuUploadUrl,
+  getMyMenuRating,
+  upsertMenuRating,
 } from "../controllers/menu.controller";
 import { validate } from "../middlewares/validate";
 import {
@@ -16,6 +18,8 @@ import {
   createMenuUploadUrlSchema,
   updateMenuSchema,
   menuIdSchema,
+  menuRatingCreateSchema,
+  menuRatingMeSchema,
 } from "../validators/menu.validator";
 import { authorize } from "../middlewares/authorize";
 import { UserRole } from "../types/userType";
@@ -30,6 +34,19 @@ const router = Router();
 router.get("/", protect, validate(viewMenuSchema), menuView);
 router.get("/branch/:branchId", validate(menuBranchIdSchema), getMenuByBranch);
 router.get("/:menuId", validate(menuIdSchema), getMenuById);
+router.get(
+  "/:menuId/ratings/me",
+  protect,
+  validate(menuRatingMeSchema),
+  getMyMenuRating,
+);
+router.post(
+  "/:menuId/ratings",
+  protect,
+  authorize(UserRole.CUSTOMER),
+  validate(menuRatingCreateSchema),
+  upsertMenuRating,
+);
 
 /* =====================
    CREATE MENU (PROTECTED)

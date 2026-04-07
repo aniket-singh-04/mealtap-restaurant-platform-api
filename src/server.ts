@@ -59,17 +59,29 @@ const attachRealtimeServer = (server: http.Server) => {
       socket.join(`branch:${branchId}`);
     }
 
-    socket.on("order.subscribe", (orderId: string) => {
+    socket.on("order.subscribe", (payload: string | { orderId?: string }) => {
+      const orderId = typeof payload === "string" ? payload : payload?.orderId;
+      if (!orderId) {
+        return;
+      }
       socket.join(`order:${orderId}`);
     });
 
-    socket.on("branch.subscribe", (branchId: string) => {
+    socket.on("branch.subscribe", (payload: string | { branchId?: string }) => {
+      const branchId = typeof payload === "string" ? payload : payload?.branchId;
+      if (!branchId) {
+        return;
+      }
       if ((socket.data.branchIds ?? []).includes(branchId)) {
         socket.join(`branch:${branchId}`);
       }
     });
 
-    socket.on("restaurant.subscribe", (restaurantId: string) => {
+    socket.on("restaurant.subscribe", (payload: string | { restaurantId?: string }) => {
+      const restaurantId = typeof payload === "string" ? payload : payload?.restaurantId;
+      if (!restaurantId) {
+        return;
+      }
       if (socket.data.restroId === restaurantId) {
         socket.join(`restaurant:${restaurantId}`);
       }

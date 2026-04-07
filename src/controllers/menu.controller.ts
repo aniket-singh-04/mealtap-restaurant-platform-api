@@ -8,6 +8,10 @@ import {
   updateMenuService,
   getMenuByIdService,
 } from "../services/menu.service";
+import {
+  getMyMenuRatingService,
+  upsertMenuRatingService,
+} from "../services/rating.service";
 import { MenuType } from "../types/menuType";
 
 /* =====================
@@ -115,6 +119,32 @@ export const createMenuUploadUrl = asyncHandler(
 
     res.status(200).json({
       success: true,
+      data,
+    });
+  },
+);
+
+export const getMyMenuRating = asyncHandler(
+  async (req: Request<{ menuId: string }>, res: Response) => {
+    const data = await getMyMenuRatingService(req.user, req.params.menuId);
+
+    res.status(200).json({
+      success: true,
+      data,
+    });
+  },
+);
+
+export const upsertMenuRating = asyncHandler(
+  async (
+    req: Request<{ menuId: string }, {}, { rating: number; review?: string }>,
+    res: Response,
+  ) => {
+    const data = await upsertMenuRatingService(req.user, req.params.menuId, req.body);
+
+    res.status(200).json({
+      success: true,
+      message: "Rating saved successfully",
       data,
     });
   },

@@ -25,12 +25,15 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignaturePayload,
 } from "../utils/razorpay";
+import { emitPaymentUpdate as emitPaymentUpdateShared, syncOrderRefundState as syncOrderRefundStateShared } from "./payment-state.service";
 import {
-  emitToBranch,
-  emitToOrder,
-  emitToRestaurant,
-  emitToUser,
-} from "../utils/socket";
+  createOrGetRefundRecordService as createOrGetRefundRecordDomainService,
+  listRefundPolicyAndLogsForOrderService,
+  processRefundByIdService as processRefundByIdDomainService,
+  queueRefundsForCancelledOrderService as queueRefundsForCancelledOrderDomainService,
+  refundPaymentService as refundPaymentDomainService,
+  retryPendingRefundsService as retryPendingRefundsDomainService,
+} from "./refund.service";
 
 const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
   ? new Razorpay({
@@ -39,31 +42,7 @@ const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
     })
   : null;
 
-const emitPaymentUpdate = (order: {
-  _id: Types.ObjectId;
-  restaurantId: Types.ObjectId;
-  branchId: Types.ObjectId;
-  userId: Types.ObjectId;
-  stateVersion?: number;
-  paymentStatus: OrderPaymentStatus;
-  paymentSnapshot?: {
-    advanceReceived: number;
-    remainingDue: number;
-  };
-}) => {
-  const payload = {
-    orderId: order._id.toString(),
-    stateVersion: order.stateVersion ?? 1,
-    paymentStatus: order.paymentStatus,
-    advanceReceived: order.paymentSnapshot?.advanceReceived ?? 0,
-    remainingDue: order.paymentSnapshot?.remainingDue ?? 0,
-  };
-
-  emitToBranch(order.branchId.toString(), "order.payment.updated", payload);
-  emitToRestaurant(order.restaurantId.toString(), "order.payment.updated", payload);
-  emitToOrder(order._id.toString(), "order.payment.updated", payload);
-  emitToUser(order.userId.toString(), "order.payment.updated", payload);
-};
+const emitPaymentUpdate = emitPaymentUpdateShared;
 
 const mapProviderError = (error: unknown, fallbackMessage: string) => {
   const providerError = error as {
@@ -135,36 +114,7 @@ const recordWebhookEvent = async (input: {
   }
 };
 
-const syncOrderRefundState = async (orderId: Types.ObjectId | string) => {
-  const order = await OrderModel.findById(orderId);
-  if (!order) {
-    return null;
-  }
-
-  const refunds = await RefundModel.find({ orderId: order._id }).lean();
-  if (!refunds.length) {
-    order.refundStatus = RefundStatus.NOT_REQUIRED;
-  } else if (refunds.every((refund) => refund.status === RefundStatus.REFUNDED)) {
-    order.refundStatus = RefundStatus.REFUNDED;
-    order.paymentStatus = OrderPaymentStatus.REFUNDED;
-    if (order.paymentSnapshot) {
-      order.paymentSnapshot.settlementStatus = OrderPaymentStatus.REFUNDED;
-    }
-  } else if (refunds.some((refund) => refund.status === RefundStatus.PROCESSING)) {
-    order.refundStatus = RefundStatus.PROCESSING;
-    order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
-  } else if (refunds.some((refund) => refund.status === RefundStatus.PENDING)) {
-    order.refundStatus = RefundStatus.PENDING;
-    order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
-  } else if (refunds.some((refund) => refund.status === RefundStatus.FAILED)) {
-    order.refundStatus = RefundStatus.FAILED;
-  }
-
-  order.stateVersion = (order.stateVersion ?? 1) + 1;
-  await order.save();
-  emitPaymentUpdate(order);
-  return order;
-};
+const syncOrderRefundState = syncOrderRefundStateShared;
 
 const assertOrderPaymentAccess = (
   actor: Express.AuthUser | undefined,
@@ -613,191 +563,11 @@ export const markPaymentFailedService = async (input: {
   return attempt;
 };
 
-export const createOrGetRefundRecordService = async (input: {
-  paymentAttemptId: string;
-  actorType: "admin" | "customer" | "staff" | "system";
-  actorId?: Types.ObjectId;
-  idempotencyKey: string;
-  reason?: string;
-  session?: ClientSession;
-}) => {
-  const existingRefund = await RefundModel.findOne({
-    $or: [
-      { paymentAttemptId: input.paymentAttemptId },
-      { idempotencyKey: input.idempotencyKey },
-    ],
-  }).session(input.session ?? null);
-
-  if (existingRefund) {
-    return existingRefund;
-  }
-
-  const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId).session(input.session ?? null);
-  if (!attempt) {
-    throw new AppError("Payment attempt not found", 404);
-  }
-
-  if (attempt.status !== PaymentStatus.CAPTURED) {
-    throw new AppError("Only captured payments can be refunded", 400);
-  }
-
-  const payload = {
-    paymentAttemptId: attempt._id,
-    orderId: attempt.orderId,
-    provider: attempt.provider,
-    amount: attempt.amount,
-    currency: attempt.currency,
-    status: RefundStatus.PENDING,
-    idempotencyKey: input.idempotencyKey,
-    initiatedByActorType: input.actorType,
-    initiatedByActorId: input.actorId,
-    reason: input.reason,
-    nextRetryAt: new Date(),
-  };
-
-  if (input.session) {
-    const [created] = await RefundModel.create([payload], { session: input.session });
-    return created;
-  }
-
-  return RefundModel.create(payload);
-};
-
-export const processRefundByIdService = async (refundId: string) => {
-  const refundable = await RefundModel.findOneAndUpdate(
-    {
-      _id: refundId,
-      status: { $in: [RefundStatus.PENDING, RefundStatus.FAILED] },
-      nextRetryAt: { $lte: new Date() },
-    },
-    {
-      $set: {
-        status: RefundStatus.PROCESSING,
-      },
-      $inc: {
-        retryCount: 1,
-      },
-    },
-    { new: true },
-  );
-
-  if (!refundable) {
-    return RefundModel.findById(refundId);
-  }
-
-  const attempt = await PaymentAttemptModel.findById(refundable.paymentAttemptId);
-  if (!attempt) {
-    throw new AppError("Payment attempt not found", 404);
-  }
-
-  try {
-    if (razorpay && attempt.providerPaymentId) {
-      const providerRefund = await razorpay.payments.refund(attempt.providerPaymentId, {
-        amount: refundable.amount,
-        notes: {
-          orderId: refundable.orderId.toString(),
-          paymentAttemptId: attempt._id.toString(),
-        },
-      });
-
-      refundable.providerRefundId = providerRefund.id;
-      refundable.providerPayload = providerRefund;
-    } else {
-      refundable.providerRefundId = refundable.providerRefundId ?? `sim_refund_${randomUUID()}`;
-      refundable.providerPayload = {
-        simulated: true,
-      };
-    }
-
-    refundable.status = RefundStatus.REFUNDED;
-    refundable.processedAt = new Date();
-    refundable.nextRetryAt = undefined;
-    refundable.lastErrorCode = undefined;
-    refundable.lastErrorMessage = undefined;
-    await refundable.save();
-
-    attempt.status = PaymentStatus.REFUNDED;
-    await attempt.save();
-    await syncOrderRefundState(attempt.orderId);
-    return refundable;
-  } catch (error) {
-    refundable.status = RefundStatus.FAILED;
-    refundable.failedAt = new Date();
-    refundable.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
-    refundable.lastErrorMessage = (error as Error)?.message ?? "Refund processing failed";
-    await refundable.save();
-    await syncOrderRefundState(refundable.orderId);
-    throw mapProviderError(error, "Refund processing failed");
-  }
-};
-
-export const queueRefundsForCancelledOrderService = async (input: {
-  orderId: string;
-  actorType: "admin" | "customer" | "staff" | "system";
-  actorId?: Types.ObjectId;
-  reason?: string;
-}) => {
-  const attempts = await PaymentAttemptModel.find({
-    orderId: input.orderId,
-    status: PaymentStatus.CAPTURED,
-  }).lean();
-
-  const refunds = await Promise.all(
-    attempts.map(async (attempt) => {
-      const refund = await createOrGetRefundRecordService({
-        paymentAttemptId: attempt._id.toString(),
-        actorType: input.actorType,
-        actorId: input.actorId,
-        idempotencyKey: `refund_${attempt._id.toString()}`,
-        reason: input.reason,
-      });
-      if (!refund) {
-        throw new AppError("Refund record could not be created", 500);
-      }
-
-      return processRefundByIdService(refund._id.toString()).catch(() => refund);
-    }),
-  );
-
-  if (refunds.length) {
-    await syncOrderRefundState(input.orderId);
-  }
-
-  return refunds;
-};
-
-export const refundPaymentService = async (input: {
-  paymentAttemptId: string;
-  actorType: "admin" | "customer" | "staff" | "system";
-  actorId?: Types.ObjectId;
-  idempotencyKey: string;
-  reason?: string;
-}) => {
-  const refund = await createOrGetRefundRecordService(input);
-  if (!refund) {
-    throw new AppError("Refund record could not be created", 500);
-  }
-  return processRefundByIdService(refund._id.toString());
-};
-
-export const retryPendingRefundsService = async () => {
-  const dueRefunds = await RefundModel.find({
-    status: { $in: [RefundStatus.PENDING, RefundStatus.FAILED] },
-    nextRetryAt: { $lte: new Date() },
-  })
-    .sort({ createdAt: 1 })
-    .limit(25)
-    .lean();
-
-  const results = await Promise.allSettled(
-    dueRefunds.map((refund) => processRefundByIdService(refund._id.toString())),
-  );
-
-  return {
-    attempted: dueRefunds.length,
-    processed: results.filter((result) => result.status === "fulfilled").length,
-  };
-};
+export const createOrGetRefundRecordService = createOrGetRefundRecordDomainService;
+export const processRefundByIdService = processRefundByIdDomainService;
+export const queueRefundsForCancelledOrderService = queueRefundsForCancelledOrderDomainService;
+export const refundPaymentService = refundPaymentDomainService;
+export const retryPendingRefundsService = retryPendingRefundsDomainService;
 
 export const listPaymentsForOrderService = async (
   actor: Express.AuthUser | undefined,
@@ -814,12 +584,18 @@ export const listPaymentsForOrderService = async (
     RefundModel.find({ orderId: order._id }).sort({ createdAt: -1 }).lean(),
   ]);
 
-  return payments.map((payment) => ({
-    ...payment,
-    refunds: refunds.filter(
-      (refund) => refund.paymentAttemptId.toString() === payment._id.toString(),
-    ),
-  }));
+  const refundDetails = await listRefundPolicyAndLogsForOrderService(orderId);
+
+  return {
+    payments: payments.map((payment) => ({
+      ...payment,
+      refunds: refunds.filter(
+        (refund) => refund.paymentAttemptId.toString() === payment._id.toString(),
+      ),
+    })),
+    refundPolicy: refundDetails.policy,
+    refundLogs: refundDetails.logs,
+  };
 };
 
 export const verifyRazorpayWebhookSignature = (rawBody: string, signature?: string) => {

@@ -16,6 +16,12 @@ export interface MenuRating {
   count: number;
 }
 
+export interface MenuRatingSummary {
+  avgRating: number;
+  totalRatings: number;
+  ratingSum?: number;
+}
+
 /**
  * Image Interface
  */
@@ -57,6 +63,9 @@ export interface MenuType {
   preparationTimeMinutes: number;
 
   rating?: MenuRating;
+  avgRating?: number;
+  totalRatings?: number;
+  ratingSum?: number;
 
   menuVersion?: number;
 

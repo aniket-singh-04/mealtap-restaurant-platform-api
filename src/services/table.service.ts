@@ -5,6 +5,7 @@ import { BranchModel } from "../model/branch.model";
 import { MenuModel } from "../model/menu.model";
 import { RestaurantModel } from "../model/restaurant.model";
 import { TableModel, TableStatus } from "../model/table.model";
+import { TableOccupancyStatus } from "../types/platformTypes";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
@@ -82,11 +83,18 @@ const serializeTable = (
     capacity: number;
     status: string;
     publicQrId: string;
+    occupancyStatus?: string;
+    activeOrderId?: Types.ObjectId | null;
+    occupiedAt?: Date | null;
+    cooldownEndsAt?: Date | null;
+    occupancyVersion?: number;
+    lastReleasedAt?: Date | null;
     createdAt?: Date;
     updatedAt?: Date;
   },
   branch?: {
     name?: string;
+    maxTableCount?: number;
   } | null,
 ) => ({
   id: table._id.toString(),
@@ -97,6 +105,13 @@ const serializeTable = (
   capacity: table.capacity,
   status: table.status,
   publicQrId: table.publicQrId,
+  occupancyStatus: table.occupancyStatus ?? TableOccupancyStatus.FREE,
+  activeOrderId: table.activeOrderId?.toString(),
+  occupiedAt: table.occupiedAt?.toISOString(),
+  cooldownEndsAt: table.cooldownEndsAt?.toISOString(),
+  occupancyVersion: table.occupancyVersion ?? 0,
+  lastReleasedAt: table.lastReleasedAt?.toISOString(),
+  branchMaxTableCount: branch?.maxTableCount ?? null,
   qrUrl: buildQrUrl(table.publicQrId),
   createdAt: table.createdAt?.toISOString(),
   updatedAt: table.updatedAt?.toISOString(),
@@ -119,6 +134,15 @@ export const createTableService = async (
     branch._id.toString(),
   );
 
+  const currentTableCount = await TableModel.countDocuments({ branchId: branch._id });
+  const maxTableCount = branch.maxTableCount ?? branch.tableCount ?? 1;
+  if (currentTableCount >= maxTableCount) {
+    throw new AppError(
+      "This branch has reached its configured table limit. Increase the branch max table count first.",
+      409,
+    );
+  }
+
   const publicQrId = randomUUID();
 
   const table = await TableModel.create({
@@ -129,6 +153,7 @@ export const createTableService = async (
     publicQrId,
     qrTokenHash: createHash("sha256").update(publicQrId).digest("hex"),
     status: payload.status ?? TableStatus.ACTIVE,
+    occupancyStatus: TableOccupancyStatus.FREE,
   });
 
   await syncBranchTableCount(branch._id);
@@ -142,6 +167,12 @@ export const createTableService = async (
       capacity: table.capacity,
       status: table.status,
       publicQrId: table.publicQrId,
+      occupancyStatus: table.occupancyStatus,
+      activeOrderId: table.activeOrderId,
+      occupiedAt: table.occupiedAt,
+      cooldownEndsAt: table.cooldownEndsAt,
+      occupancyVersion: table.occupancyVersion,
+      lastReleasedAt: table.lastReleasedAt,
       createdAt: table.createdAt,
       updatedAt: table.updatedAt,
     },
@@ -212,6 +243,12 @@ export const updateTableService = async (
       capacity: table.capacity,
       status: table.status,
       publicQrId: table.publicQrId,
+      occupancyStatus: table.occupancyStatus,
+      activeOrderId: table.activeOrderId,
+      occupiedAt: table.occupiedAt,
+      cooldownEndsAt: table.cooldownEndsAt,
+      occupancyVersion: table.occupancyVersion,
+      lastReleasedAt: table.lastReleasedAt,
       createdAt: table.createdAt,
       updatedAt: table.updatedAt,
     },
@@ -243,6 +280,12 @@ export const deleteTableService = async (
     capacity: table.capacity,
     status: table.status,
     publicQrId: table.publicQrId,
+    occupancyStatus: table.occupancyStatus,
+    activeOrderId: table.activeOrderId,
+    occupiedAt: table.occupiedAt,
+    cooldownEndsAt: table.cooldownEndsAt,
+    occupancyVersion: table.occupancyVersion,
+    lastReleasedAt: table.lastReleasedAt,
     createdAt: table.createdAt,
     updatedAt: table.updatedAt,
   });
@@ -310,6 +353,9 @@ export const getQrContextService = async (publicQrId: string) => {
       tableNumber: table.tableNumber,
       capacity: table.capacity,
       status: table.status,
+      occupancyStatus: table.occupancyStatus ?? TableOccupancyStatus.FREE,
+      activeOrderId: table.activeOrderId?.toString(),
+      cooldownEndsAt: table.cooldownEndsAt?.toISOString(),
     },
     menuVersion,
   };

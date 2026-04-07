@@ -37,6 +37,7 @@ const mapBranchResponse = (branch: BranchRecord) => ({
     email: staff.email ?? "",
   })),
   tableCount: branch.tableCount,
+  maxTableCount: branch.maxTableCount ?? branch.tableCount,
   createdAt: branch.createdAt,
   updatedAt: branch.updatedAt,
 });

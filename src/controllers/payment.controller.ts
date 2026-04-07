@@ -120,12 +120,14 @@ export const refundPayment = asyncHandler(
 
 export const listOrderPayments = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
-    const payments = await listPaymentsForOrderService(req.user, req.params.orderId);
+    const paymentListing = await listPaymentsForOrderService(req.user, req.params.orderId);
 
     res.status(200).json({
       success: true,
-      count: payments.length,
-      data: payments,
+      count: paymentListing.payments.length,
+      data: paymentListing.payments,
+      refundPolicy: paymentListing.refundPolicy,
+      refundLogs: paymentListing.refundLogs,
     });
   },
 );

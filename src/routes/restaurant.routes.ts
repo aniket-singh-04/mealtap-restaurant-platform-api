@@ -5,6 +5,7 @@ import {
   getRestaurantPaymentConnection,
   getRestaurantById,
   getAllRestaurants,
+  previewRestaurantPaymentConnection,
   startRestaurantPaymentConnection,
   updateRestaurant,
   toggleRestaurantStatus,
@@ -14,6 +15,7 @@ import {
   createRestaurantSchema,
   restaurantIdParamSchema,
   restaurantPaymentConnectionOnboardSchema,
+  restaurantPaymentConnectionPreviewSchema,
   updateRestaurantSchema,
   toggleRestaurantStatusSchema,
 } from "../validators/restaurant.validator";
@@ -59,6 +61,14 @@ router.get(
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(restaurantIdParamSchema),
   getRestaurantPaymentConnection,
+);
+
+router.post(
+  "/:restaurantId/payment-connection/preview",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  validate(restaurantPaymentConnectionPreviewSchema),
+  previewRestaurantPaymentConnection,
 );
 
 router.post(

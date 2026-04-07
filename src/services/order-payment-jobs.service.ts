@@ -1,6 +1,8 @@
 import { ENV } from "../config/env";
 import { expireOrderAcceptanceWindowsService } from "./order-core.service";
+import { processDueBackgroundJobsService } from "./background-jobs.service";
 import { retryPendingRefundsService } from "./payment-core.service";
+import { queueScheduledReportsForActiveRestaurantsService } from "./report.service";
 import { processSubscriptionLifecycleJobsService } from "./subscription.service";
 
 let jobsStarted = false;
@@ -12,6 +14,9 @@ export const runOrderPaymentJobsOnce = async () => {
     retryPendingRefundsService(),
     processSubscriptionLifecycleJobsService(),
   ]);
+
+  await queueScheduledReportsForActiveRestaurantsService().catch(() => undefined);
+  await processDueBackgroundJobsService().catch(() => undefined);
 };
 
 export const startOrderPaymentJobs = () => {

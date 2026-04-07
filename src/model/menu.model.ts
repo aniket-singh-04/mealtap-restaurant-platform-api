@@ -182,6 +182,26 @@ const MenuSchema = new Schema(
       }),
     },
 
+    avgRating: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 5,
+      index: true,
+    },
+
+    totalRatings: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    ratingSum: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     menuVersion: {
       type: Number,
       default: 1,
@@ -203,6 +223,7 @@ MenuSchema.index({
   isAvailable: 1,
   isDeleted: 1,
 });
+MenuSchema.index({ restaurantId: 1, avgRating: -1, totalRatings: -1 });
 
 /**
  * Export Model

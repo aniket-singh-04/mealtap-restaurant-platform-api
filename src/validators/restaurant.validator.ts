@@ -135,6 +135,124 @@ const paymentLegalInfoSchema = z
   })
   .strict();
 
+const restaurantPaymentConnectionOnboardingBodyBaseSchema = z
+  .object({
+    businessType: z
+      .string()
+      .transform((value) => normalizeWhitespace(value).toLowerCase())
+      .refine(
+        (value): value is (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES)[number] =>
+          SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES.includes(
+            value as (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES)[number],
+          ),
+        "Business type must be either proprietorship or partnership.",
+      ),
+    businessCategory: z
+      .string()
+      .transform((value) => normalizeWhitespace(value).toLowerCase())
+      .refine(
+        (value): value is (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES)[number] =>
+          SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES.includes(
+            value as (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES)[number],
+          ),
+        "Business category must be food.",
+      ),
+    businessSubcategory: z
+      .string()
+      .transform((value) => normalizeWhitespace(value).toLowerCase())
+      .refine(
+        (value): value is (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES)[number] =>
+          SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES.includes(
+            value as (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES)[number],
+          ),
+        "Business subcategory must be restaurant.",
+      ),
+    customerFacingBusinessName: optionalTextField()
+      .refine(
+        (value) => value === undefined || value.length >= 2,
+        "Customer-facing business name must be at least 2 characters.",
+      )
+      .refine(
+        (value) =>
+          value === undefined || !/(https?:\/\/|www\.|<|>|mailto:)/i.test(value),
+        "Customer-facing business name cannot include links or markup.",
+      ),
+    businessAddress: paymentAddressSchema,
+    legalInfo: paymentLegalInfoSchema,
+    bankAccount: z
+      .object({
+        accountNumber: accountNumberField,
+        ifscCode: ifscField,
+        beneficiaryName: requiredTextField("Beneficiary name"),
+      })
+      .strict(),
+    stakeholder: paymentStakeholderSchema,
+    acceptTerms: z.boolean().refine((value) => value === true, {
+      message: "Terms acceptance is required",
+    }),
+  })
+  .strict();
+
+const addRestaurantPaymentConnectionOnboardingRules = <
+  TShape extends z.ZodRawShape,
+>(
+  schema: z.ZodObject<TShape>,
+) =>
+  schema.superRefine((data, ctx) => {
+    const normalizedData =
+      data as z.infer<typeof restaurantPaymentConnectionOnboardingBodyBaseSchema>;
+    const effectiveBusinessPan =
+      normalizedData.legalInfo.pan ?? normalizedData.stakeholder.pan;
+
+    if (normalizedData.businessType === "partnership" && !normalizedData.legalInfo.pan) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["legalInfo", "pan"],
+        message: "Business PAN is required for partnership onboarding.",
+      });
+    }
+
+    if (
+      normalizedData.businessType === "proprietorship" &&
+      normalizedData.legalInfo.pan &&
+      normalizedData.legalInfo.pan !== normalizedData.stakeholder.pan
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["legalInfo", "pan"],
+        message: "For proprietorship, the proprietor PAN must match the stakeholder PAN.",
+      });
+    }
+
+    if (
+      normalizedData.businessType === "proprietorship" &&
+      normalizedData.stakeholder.percentageOwnership !== 100
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["stakeholder", "percentageOwnership"],
+        message: "Ownership must be 100% for proprietorship onboarding.",
+      });
+    }
+
+    if (
+      normalizedData.legalInfo.gst &&
+      effectiveBusinessPan &&
+      normalizedData.legalInfo.gst.slice(2, 12) !== effectiveBusinessPan
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["legalInfo", "gst"],
+        message: "GST number must belong to the same PAN used for the business.",
+      });
+    }
+  });
+
+const restaurantPaymentConnectionOnboardingBodySchema =
+  addRestaurantPaymentConnectionOnboardingRules(
+    restaurantPaymentConnectionOnboardingBodyBaseSchema,
+  );
+
 // =========================
 // Create Restaurant Schema
 // =========================
@@ -163,109 +281,20 @@ export const restaurantPaymentConnectionOnboardSchema = z.object({
   params: z.object({
     restaurantId: z.string().min(1, "Restaurant ID is required"),
   }),
-  body: z
-    .object({
-      businessType: z
-        .string()
-        .transform((value) => normalizeWhitespace(value).toLowerCase())
-        .refine(
-          (value): value is (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES)[number] =>
-            SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES.includes(
-              value as (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES)[number],
-            ),
-          "Business type must be either proprietorship or partnership.",
-        ),
-      businessCategory: z
-        .string()
-        .transform((value) => normalizeWhitespace(value).toLowerCase())
-        .refine(
-          (value): value is (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES)[number] =>
-            SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES.includes(
-              value as (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES)[number],
-            ),
-          "Business category must be food.",
-        ),
-      businessSubcategory: z
-        .string()
-        .transform((value) => normalizeWhitespace(value).toLowerCase())
-        .refine(
-          (value): value is (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES)[number] =>
-            SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES.includes(
-              value as (typeof SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES)[number],
-            ),
-          "Business subcategory must be restaurant.",
-        ),
-      customerFacingBusinessName: optionalTextField()
-        .refine(
-          (value) => value === undefined || value.length >= 2,
-          "Customer-facing business name must be at least 2 characters.",
-        )
-        .refine(
-          (value) =>
-            value === undefined || !/(https?:\/\/|www\.|<|>|mailto:)/i.test(value),
-          "Customer-facing business name cannot include links or markup.",
-        ),
-      businessAddress: paymentAddressSchema,
-      legalInfo: paymentLegalInfoSchema,
-      bankAccount: z
-        .object({
-          accountNumber: accountNumberField,
-          ifscCode: ifscField,
-          beneficiaryName: requiredTextField("Beneficiary name"),
-        })
-        .strict(),
-      stakeholder: paymentStakeholderSchema,
-      acceptTerms: z.boolean().refine((value) => value === true, {
-        message: "Terms acceptance is required",
-      }),
-    })
-    .strict()
-    .superRefine((data, ctx) => {
-      const effectiveBusinessPan = data.legalInfo.pan ?? data.stakeholder.pan;
-
-      if (data.businessType === "partnership" && !data.legalInfo.pan) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["legalInfo", "pan"],
-          message: "Business PAN is required for partnership onboarding.",
-        });
-      }
-
-      if (
-        data.businessType === "proprietorship" &&
-        data.legalInfo.pan &&
-        data.legalInfo.pan !== data.stakeholder.pan
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["legalInfo", "pan"],
-          message: "For proprietorship, the proprietor PAN must match the stakeholder PAN.",
-        });
-      }
-
-      if (
-        data.businessType === "proprietorship" &&
-        data.stakeholder.percentageOwnership !== 100
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["stakeholder", "percentageOwnership"],
-          message: "Ownership must be 100% for proprietorship onboarding.",
-        });
-      }
-
-      if (
-        data.legalInfo.gst &&
-        effectiveBusinessPan &&
-        data.legalInfo.gst.slice(2, 12) !== effectiveBusinessPan
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["legalInfo", "gst"],
-          message: "GST number must belong to the same PAN used for the business.",
-        });
-      }
+  body: addRestaurantPaymentConnectionOnboardingRules(
+    restaurantPaymentConnectionOnboardingBodyBaseSchema.extend({
+      confirmationToken: z.string().trim().min(1).optional(),
+      forceReinitiate: z.boolean().optional(),
+      reinitiateReason: z.string().trim().min(3).max(300).optional(),
     }),
+  ),
+});
+
+export const restaurantPaymentConnectionPreviewSchema = z.object({
+  params: z.object({
+    restaurantId: z.string().min(1, "Restaurant ID is required"),
+  }),
+  body: restaurantPaymentConnectionOnboardingBodySchema,
 });
 
 // =========================

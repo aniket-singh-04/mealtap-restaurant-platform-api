@@ -19,6 +19,14 @@ type ViewMenuOptions = {
   accessibleBranchIds?: Array<string | Types.ObjectId>;
 };
 
+const ALLOWED_IMAGE_CONTENT_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+]);
+
 const toObjectId = (value: string, fieldName: string) => {
   if (!Types.ObjectId.isValid(value)) {
     throw new AppError(`Invalid ${fieldName}`, 400);
@@ -111,11 +119,53 @@ const normalizeAddOns = (addOns: MenuType["addOns"] = []) =>
       isAvailable: addOn.isAvailable ?? true,
     }));
 
-const normalizeImages = (images: MenuImage[] = []) =>
+const normalizeContentType = (value: string) => value.trim().toLowerCase();
+
+const isHttpAssetUrl = (value: string) => /^https?:\/\//i.test(value);
+
+const isInlineAssetUrl = (value: string) => /^data:/i.test(value);
+
+const assertAllowedImageContentType = (contentType: string) => {
+  const normalized = normalizeContentType(contentType);
+  if (!ALLOWED_IMAGE_CONTENT_TYPES.has(normalized)) {
+    throw new AppError(
+      "Only JPEG, PNG, WebP, GIF, and AVIF image uploads are allowed.",
+      400,
+    );
+  }
+
+  return normalized;
+};
+
+const assertMenuImageReference = (restaurantId: string, reference: string) => {
+  const trimmedReference = reference.trim();
+  if (!trimmedReference) {
+    throw new AppError("Image key is required.", 400);
+  }
+
+  if (isInlineAssetUrl(trimmedReference)) {
+    throw new AppError("Inline image data is not allowed for menu images.", 400);
+  }
+
+  if (isHttpAssetUrl(trimmedReference)) {
+    return trimmedReference;
+  }
+
+  const allowedPrefix = `restaurants/${restaurantId}/`;
+  if (!trimmedReference.startsWith(allowedPrefix)) {
+    throw new AppError("Invalid menu image key for this restaurant.", 400);
+  }
+
+  return trimmedReference;
+};
+
+const normalizeImages = (images: MenuImage[] = [], restaurantId?: string) =>
   images
     .filter((image) => image?.s3Key?.trim() || image?.url?.trim())
     .map((image, index) => ({
-      s3Key: (image.s3Key ?? image.url ?? "").trim(),
+      s3Key: restaurantId
+        ? assertMenuImageReference(restaurantId, image.s3Key ?? image.url ?? "")
+        : (image.s3Key ?? image.url ?? "").trim(),
       mimeType: image.mimeType?.trim(),
       sizeBytes: image.sizeBytes,
       altText: image.altText?.trim(),
@@ -144,6 +194,7 @@ const getStorageKeys = (
 
 const cleanupOrphanedStorageKeys = async (
   keys: string[],
+  restaurantId: string,
   excludeMenuId?: string,
 ) => {
   if (!keys.length) {
@@ -153,6 +204,11 @@ const cleanupOrphanedStorageKeys = async (
   const failedKeys: string[] = [];
 
   for (const key of keys) {
+    if (!key.startsWith(`restaurants/${restaurantId}/`)) {
+      failedKeys.push(key);
+      continue;
+    }
+
     const stillReferenced = await MenuModel.exists({
       "images.s3Key": key,
       ...(excludeMenuId ? { _id: { $ne: new Types.ObjectId(excludeMenuId) } } : {}),
@@ -177,6 +233,12 @@ const buildMenuDocument = (
   payload: MenuType,
   branchId: string,
   images = normalizeImages(payload.images ?? []),
+  ratingState?: {
+    rating?: { average?: number; count?: number };
+    avgRating?: number;
+    totalRatings?: number;
+    ratingSum?: number;
+  },
 ) => ({
   restaurantId: toObjectId(payload.restaurantId, "restaurantId"),
   branchId: toObjectId(branchId, "branchId"),
@@ -192,23 +254,49 @@ const buildMenuDocument = (
   isAvailable: payload.isAvailable ?? true,
   isDeleted: payload.isDeleted ?? false,
   preparationTimeMinutes: Number(payload.preparationTimeMinutes),
-  rating: payload.rating ?? { average: 0, count: 0 },
+  rating: ratingState?.rating ?? {
+    average: ratingState?.avgRating ?? 0,
+    count: ratingState?.totalRatings ?? 0,
+  },
+  avgRating: ratingState?.avgRating ?? ratingState?.rating?.average ?? 0,
+  totalRatings: ratingState?.totalRatings ?? ratingState?.rating?.count ?? 0,
+  ratingSum: ratingState?.ratingSum ?? 0,
 });
 
+const resolveMenuImageUrl = async (restaurantId: string, s3Key?: string) => {
+  const normalizedKey = s3Key?.trim();
+  if (!normalizedKey) {
+    return "";
+  }
+
+  if (isHttpAssetUrl(normalizedKey)) {
+    return normalizedKey;
+  }
+
+  if (!normalizedKey.startsWith(`restaurants/${restaurantId}/`)) {
+    return "";
+  }
+
+  return getSignedReadUrl(normalizedKey);
+};
+
 const serializeMenu = async (menu: any) => {
+  const restaurantId = menu.restaurantId?.toString?.() ?? menu.restaurantId ?? "";
   const images = await Promise.all(
     (menu.images ?? []).map(async (image: any) => ({
       ...image,
-      url: await getSignedReadUrl(image.s3Key),
+      url: await resolveMenuImageUrl(restaurantId, image.s3Key),
     })),
   );
 
   return {
     ...menu,
     _id: menu._id?.toString?.() ?? menu._id,
-    restaurantId: menu.restaurantId?.toString?.() ?? menu.restaurantId,
+    restaurantId,
     branchId: menu.branchId?.toString?.() ?? menu.branchId,
     branchIds: menu.branchId ? [menu.branchId.toString()] : [],
+    avgRating: menu.avgRating ?? menu.rating?.average ?? 0,
+    totalRatings: menu.totalRatings ?? menu.rating?.count ?? 0,
     images,
     image: images?.[0]?.url ?? "",
   };
@@ -284,7 +372,7 @@ export const createMenuService = async (req: Request, payload: MenuType) => {
   const branchIds = normalizeBranchIds(payload.branchIds);
   await assertRestaurantBranchRelation(payload.restaurantId, branchIds);
   assertMenuWriteAccess(req, payload.restaurantId, branchIds);
-  const normalizedImages = normalizeImages(payload.images ?? []);
+  const normalizedImages = normalizeImages(payload.images ?? [], payload.restaurantId);
   const menusToCreate = branchIds.map((branchId) => ({
     ...buildMenuDocument(payload, branchId, normalizedImages),
     menuVersion: 1,
@@ -309,7 +397,7 @@ export const updateMenuService = async (
   const menuObjectId = toObjectId(menuId, "menuId");
   const branchIds = normalizeBranchIds(payload.branchIds);
   const nextBranchId = branchIds[0];
-  const nextImages = normalizeImages(payload.images ?? []);
+  const nextImages = normalizeImages(payload.images ?? [], payload.restaurantId);
 
   if (!nextBranchId) {
     throw new AppError("At least one branch ID is required", 400);
@@ -341,7 +429,12 @@ export const updateMenuService = async (
       isDeleted: false,
     },
     {
-      $set: buildMenuDocument(payload, nextBranchId, nextImages),
+      $set: buildMenuDocument(payload, nextBranchId, nextImages, {
+        rating: existingMenu.rating,
+        avgRating: existingMenu.avgRating,
+        totalRatings: existingMenu.totalRatings,
+        ratingSum: existingMenu.ratingSum,
+      }),
       $inc: { menuVersion: 1 },
     },
     {
@@ -357,7 +450,7 @@ export const updateMenuService = async (
   const removedKeys = getStorageKeys(existingMenu.images ?? []).filter(
     (key) => !getStorageKeys(nextImages).includes(key),
   );
-  const failedKeys = await cleanupOrphanedStorageKeys(removedKeys);
+  const failedKeys = await cleanupOrphanedStorageKeys(removedKeys, existingRestaurantId);
 
   return {
     menu: await serializeMenu(updatedMenu),
@@ -384,7 +477,11 @@ export const deleteMenuService = async (req: Request, menuId: string) => {
   assertMenuWriteAccess(req, menu.restaurantId.toString(), [menu.branchId.toString()]);
 
   const imageKeys = getStorageKeys(menu.images ?? []);
-  const failedKeys = await cleanupOrphanedStorageKeys(imageKeys, menuId);
+  const failedKeys = await cleanupOrphanedStorageKeys(
+    imageKeys,
+    menu.restaurantId.toString(),
+    menuId,
+  );
 
   if (failedKeys.length) {
     throw new AppError(
@@ -419,15 +516,13 @@ export const createMenuUploadUrlService = async (
   await assertRestaurantBranchRelation(input.restaurantId, [input.branchId]);
   assertMenuWriteAccess(req, input.restaurantId, [input.branchId]);
 
-  if (!input.contentType.trim().startsWith("image/")) {
-    throw new AppError("Only image uploads are allowed.", 400);
-  }
+  const contentType = assertAllowedImageContentType(input.contentType);
 
   const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9.\-_]/g, "-");
   const key = `restaurants/${input.restaurantId}/branches/${input.branchId}/menu/${Date.now()}-${sanitizedFileName}`;
 
   return getSignedUploadUrl({
     key,
-    contentType: input.contentType,
+    contentType,
   });
 };

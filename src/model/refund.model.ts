@@ -1,6 +1,7 @@
 import { Schema, model } from "mongoose";
 import { RefundStatus } from "../types/orderTypes";
 import { PaymentProvider } from "../types/paymentTypes";
+import { OrderStatus } from "../types/orderTypes";
 
 const RefundSchema = new Schema(
   {
@@ -15,6 +16,18 @@ const RefundSchema = new Schema(
       type: Schema.Types.ObjectId,
       required: true,
       ref: "Order",
+      index: true,
+    },
+    restaurantId: {
+      type: Schema.Types.ObjectId,
+      required: true,
+      ref: "Restaurant",
+      index: true,
+    },
+    branchId: {
+      type: Schema.Types.ObjectId,
+      required: true,
+      ref: "Branch",
       index: true,
     },
     provider: {
@@ -60,6 +73,36 @@ const RefundSchema = new Schema(
       type: String,
       trim: true,
     },
+    orderStatusAtRequest: {
+      type: String,
+      enum: Object.values(OrderStatus),
+    },
+    refundPercentBps: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 10000,
+    },
+    baseOrderAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    capturedRefundableAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    requestedAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    manualActionRequired: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
     retryCount: {
       type: Number,
       default: 0,
@@ -92,6 +135,8 @@ const RefundSchema = new Schema(
 );
 
 RefundSchema.index({ orderId: 1, createdAt: -1 });
+RefundSchema.index({ restaurantId: 1, createdAt: -1 });
+RefundSchema.index({ branchId: 1, createdAt: -1 });
 RefundSchema.index({ status: 1, nextRetryAt: 1 });
 
 export const RefundModel = model("Refund", RefundSchema);

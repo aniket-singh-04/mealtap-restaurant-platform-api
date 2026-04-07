@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import type { Request } from "express";
 import { Types } from "mongoose";
 import { ENV } from "../config/env";
@@ -7,7 +8,12 @@ import type {
   SupportedPaymentConnectionBusinessType,
 } from "../constants/payment-connection";
 import { RestaurantModel } from "../model/restaurant.model";
+import {
+  acquirePaymentConnectionLock,
+  releasePaymentConnectionLock,
+} from "../repositories/payment-connection.repository";
 import { UserModel } from "../model/user.model";
+import { OnboardingUpdateMode } from "../types/platformTypes";
 import type { IRestaurant } from "../types/restaurantTypes";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
@@ -58,6 +64,13 @@ type RestaurantPaymentConnectionOnboardingPayload = {
   };
   acceptTerms: boolean;
 };
+
+type StartRestaurantPaymentConnectionPayload =
+  RestaurantPaymentConnectionOnboardingPayload & {
+    confirmationToken?: string;
+    forceReinitiate?: boolean;
+    reinitiateReason?: string;
+  };
 
 type RazorpayRouteProductConfig = {
   id?: string;
@@ -311,6 +324,350 @@ const normalizeRouteRequirements = (
   }
 
   return output;
+};
+
+const PAYMENT_CONNECTION_CONFIRMATION_TTL_MS = 10 * 60 * 1000;
+
+const normalizeOnboardingPayloadForStorage = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => ({
+  businessType: payload.businessType,
+  businessCategory: payload.businessCategory,
+  businessSubcategory: payload.businessSubcategory,
+  customerFacingBusinessName: payload.customerFacingBusinessName ?? undefined,
+  businessAddress: {
+    street1: payload.businessAddress.street1,
+    street2: payload.businessAddress.street2 ?? undefined,
+    city: payload.businessAddress.city,
+    state: payload.businessAddress.state,
+    postalCode: payload.businessAddress.postalCode,
+    country: normalizeCountry(payload.businessAddress.country),
+  },
+  legalInfo: {
+    pan: payload.legalInfo.pan ?? undefined,
+    gst: payload.legalInfo.gst ?? undefined,
+  },
+  bankAccount: {
+    accountNumber: payload.bankAccount.accountNumber,
+    ifscCode: payload.bankAccount.ifscCode,
+    beneficiaryName: payload.bankAccount.beneficiaryName,
+  },
+  stakeholder: {
+    name: payload.stakeholder.name,
+    email: payload.stakeholder.email,
+    phone: payload.stakeholder.phone,
+    pan: payload.stakeholder.pan,
+    percentageOwnership: payload.stakeholder.percentageOwnership,
+    address: {
+      street1: payload.stakeholder.address.street1,
+      street2: payload.stakeholder.address.street2 ?? undefined,
+      city: payload.stakeholder.address.city,
+      state: payload.stakeholder.address.state,
+      postalCode: payload.stakeholder.address.postalCode,
+      country: normalizeCountry(payload.stakeholder.address.country),
+    },
+  },
+  acceptTerms: payload.acceptTerms,
+});
+
+const sortJsonValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonValue);
+  }
+
+  if (value && typeof value === "object") {
+    return Object.keys(value as Record<string, unknown>)
+      .sort((left, right) => left.localeCompare(right))
+      .reduce<Record<string, unknown>>((accumulator, key) => {
+        const nextValue = sortJsonValue((value as Record<string, unknown>)[key]);
+        if (nextValue !== undefined) {
+          accumulator[key] = nextValue;
+        }
+        return accumulator;
+      }, {});
+  }
+
+  return value;
+};
+
+const buildPaymentConnectionPayloadHash = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) =>
+  crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify(sortJsonValue(normalizeOnboardingPayloadForStorage(payload))),
+    )
+    .digest("hex");
+
+const getStoredOnboardingPayload = (restaurant: any) => {
+  const payload = restaurant.paymentConnection?.metadata?.lastSubmittedPayload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return undefined;
+  }
+
+  return sortJsonValue(payload) as Record<string, unknown>;
+};
+
+const listLeafPaths = (value: unknown, prefix = ""): string[] => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return prefix ? [prefix] : [];
+  }
+
+  return Object.keys(value as Record<string, unknown>)
+    .sort((left, right) => left.localeCompare(right))
+    .flatMap((key) =>
+      listLeafPaths(
+        (value as Record<string, unknown>)[key],
+        prefix ? `${prefix}.${key}` : key,
+      ),
+    );
+};
+
+const collectChangedPaths = (currentValue: unknown, nextValue: unknown, prefix = ""): string[] => {
+  const currentIsObject =
+    !!currentValue &&
+    typeof currentValue === "object" &&
+    !Array.isArray(currentValue);
+  const nextIsObject =
+    !!nextValue &&
+    typeof nextValue === "object" &&
+    !Array.isArray(nextValue);
+
+  if (!currentIsObject || !nextIsObject) {
+    return JSON.stringify(currentValue ?? null) === JSON.stringify(nextValue ?? null)
+      ? []
+      : prefix
+        ? [prefix]
+        : [];
+  }
+
+  const keys = Array.from(
+    new Set([
+      ...Object.keys(currentValue as Record<string, unknown>),
+      ...Object.keys(nextValue as Record<string, unknown>),
+    ]),
+  ).sort((left, right) => left.localeCompare(right));
+
+  return keys.flatMap((key) =>
+    collectChangedPaths(
+      (currentValue as Record<string, unknown>)[key],
+      (nextValue as Record<string, unknown>)[key],
+      prefix ? `${prefix}.${key}` : key,
+    ),
+  );
+};
+
+const buildPaymentConnectionConfirmationToken = (input: {
+  restaurantId: string;
+  payload: RestaurantPaymentConnectionOnboardingPayload;
+  mode: OnboardingUpdateMode;
+  currentRouteAccountId?: string;
+}) => {
+  const expiresAt = Date.now() + PAYMENT_CONNECTION_CONFIRMATION_TTL_MS;
+  const encodedPayload = Buffer.from(
+    JSON.stringify({
+      restaurantId: input.restaurantId,
+      payloadHash: buildPaymentConnectionPayloadHash(input.payload),
+      mode: input.mode,
+      currentRouteAccountId: input.currentRouteAccountId ?? null,
+      expiresAt,
+    }),
+    "utf8",
+  ).toString("base64url");
+
+  const signature = crypto
+    .createHmac("sha256", ENV.JWT_SECRET)
+    .update(encodedPayload)
+    .digest("hex");
+
+  return {
+    confirmationToken: `${encodedPayload}.${signature}`,
+    confirmationHash: buildPaymentConnectionPayloadHash(input.payload),
+    confirmationExpiresAt: new Date(expiresAt),
+  };
+};
+
+const verifyPaymentConnectionConfirmationToken = (input: {
+  restaurantId: string;
+  payload: RestaurantPaymentConnectionOnboardingPayload;
+  mode: OnboardingUpdateMode;
+  currentRouteAccountId?: string;
+  confirmationToken?: string;
+}) => {
+  if (!input.confirmationToken) {
+    return false;
+  }
+
+  const [encodedPayload, providedSignature] = input.confirmationToken.split(".");
+  if (!encodedPayload || !providedSignature) {
+    throw new AppError("Invalid payment connection confirmation token.", 400);
+  }
+
+  const expectedSignature = crypto
+    .createHmac("sha256", ENV.JWT_SECRET)
+    .update(encodedPayload)
+    .digest("hex");
+
+  const isValidSignature =
+    providedSignature.length === expectedSignature.length &&
+    crypto.timingSafeEqual(
+      Buffer.from(providedSignature, "utf8"),
+      Buffer.from(expectedSignature, "utf8"),
+    );
+
+  if (!isValidSignature) {
+    throw new AppError("Invalid payment connection confirmation token.", 400);
+  }
+
+  let decodedPayload: {
+    restaurantId: string;
+    payloadHash: string;
+    mode: OnboardingUpdateMode;
+    currentRouteAccountId?: string | null;
+    expiresAt: number;
+  };
+
+  try {
+    decodedPayload = JSON.parse(
+      Buffer.from(encodedPayload, "base64url").toString("utf8"),
+    ) as typeof decodedPayload;
+  } catch {
+    throw new AppError("Invalid payment connection confirmation token.", 400);
+  }
+
+  if (decodedPayload.expiresAt <= Date.now()) {
+    throw new AppError("Payment connection confirmation token has expired.", 400);
+  }
+
+  if (decodedPayload.restaurantId !== input.restaurantId) {
+    throw new AppError("Payment connection confirmation token does not match this restaurant.", 400);
+  }
+
+  if (decodedPayload.mode !== input.mode) {
+    throw new AppError("Payment connection confirmation token does not match the requested update mode.", 400);
+  }
+
+  if (
+    (decodedPayload.currentRouteAccountId ?? null) !==
+    (input.currentRouteAccountId ?? null)
+  ) {
+    throw new AppError("Payment connection confirmation token is stale.", 400);
+  }
+
+  if (
+    decodedPayload.payloadHash !==
+    buildPaymentConnectionPayloadHash(input.payload)
+  ) {
+    throw new AppError("Payment connection confirmation token does not match the submitted details.", 400);
+  }
+
+  return true;
+};
+
+const isPotentialProviderEditLockError = (error: unknown) => {
+  if (!(error instanceof AppError)) {
+    return false;
+  }
+
+  if (error.statusCode < 400 || error.statusCode >= 500) {
+    return false;
+  }
+
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("lock") ||
+    message.includes("not allowed") ||
+    message.includes("cannot") ||
+    message.includes("unsupported") ||
+    message.includes("activation")
+  );
+};
+
+const planPaymentConnectionUpdate = (
+  restaurant: any,
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+  forceReinitiate = false,
+) => {
+  const normalizedPayload = sortJsonValue(
+    normalizeOnboardingPayloadForStorage(payload),
+  ) as Record<string, unknown>;
+  const storedPayload = getStoredOnboardingPayload(restaurant);
+  const changedFields = storedPayload
+    ? collectChangedPaths(storedPayload, normalizedPayload)
+    : listLeafPaths(normalizedPayload);
+  const immutableFields: string[] = [];
+  const warnings: string[] = [];
+  const providerLockWarnings: string[] = [];
+  const currentBusinessType =
+    (restaurant.paymentConnection?.metadata?.businessType as string | undefined) ??
+    (storedPayload?.businessType as string | undefined);
+  const currentStakeholderEmail =
+    (restaurant.paymentConnection?.metadata?.stakeholderEmail as string | undefined) ??
+    (storedPayload?.stakeholder &&
+    typeof storedPayload.stakeholder === "object" &&
+    !Array.isArray(storedPayload.stakeholder)
+      ? ((storedPayload.stakeholder as Record<string, unknown>).email as string | undefined)
+      : undefined);
+
+  if (
+    restaurant.paymentConnection?.routeAccountId &&
+    currentBusinessType &&
+    currentBusinessType !== payload.businessType
+  ) {
+    immutableFields.push("businessType");
+  }
+
+  if (
+    restaurant.paymentConnection?.routeAccountId &&
+    currentStakeholderEmail &&
+    currentStakeholderEmail !== payload.stakeholder.email
+  ) {
+    immutableFields.push("stakeholder.email");
+  }
+
+  if (restaurant.paymentConnection?.routeAccountId && !storedPayload) {
+    warnings.push(
+      "Existing onboarding details were not fully stored locally, so this preview is based on the tracked payment connection metadata.",
+    );
+  }
+
+  if (
+    restaurant.paymentConnection?.routeAccountId &&
+    restaurant.paymentConnection?.status === "ACTIVE" &&
+    changedFields.length > 0
+  ) {
+    providerLockWarnings.push(
+      "Razorpay may reject some in-place edits after activation. If that happens, re-initiation will be required.",
+    );
+  }
+
+  if (immutableFields.length > 0) {
+    warnings.push(
+      "Some requested changes require re-initiating onboarding with a new linked-account draft.",
+    );
+  }
+
+  return {
+    mode:
+      forceReinitiate || immutableFields.length > 0
+        ? OnboardingUpdateMode.REINITIATE
+        : OnboardingUpdateMode.PATCH,
+    changedFields,
+    immutableFields,
+    warnings,
+    providerLockWarnings,
+    confirmation: buildPaymentConnectionConfirmationToken({
+      restaurantId: restaurant._id.toString(),
+      payload,
+      mode:
+        forceReinitiate || immutableFields.length > 0
+          ? OnboardingUpdateMode.REINITIATE
+          : OnboardingUpdateMode.PATCH,
+      currentRouteAccountId: restaurant.paymentConnection?.routeAccountId,
+    }),
+    normalizedPayload,
+  };
 };
 
 const syncRestaurantPaymentConnectionState = (
@@ -658,6 +1015,7 @@ const updateLinkedAccountForRestaurant = async (
   const legalInfo = buildLinkedAccountLegalInfo(payload);
 
   return razorpayRouteRequest("PATCH", `/v2/accounts/${accountId}`, {
+    email: restaurant.supportEmail,
     phone: restaurant.supportPhone,
     legal_business_name: restaurant.legalName || restaurant.name,
     customer_facing_business_name:
@@ -795,6 +1153,164 @@ const fetchRouteProductConfig = async (
     `/v2/accounts/${accountId}/products/${productConfigId}`,
   );
 
+const extractOnboardingPayload = (
+  payload: RestaurantPaymentConnectionOnboardingPayload | StartRestaurantPaymentConnectionPayload,
+): RestaurantPaymentConnectionOnboardingPayload => ({
+  businessType: payload.businessType,
+  businessCategory: payload.businessCategory,
+  businessSubcategory: payload.businessSubcategory,
+  customerFacingBusinessName: payload.customerFacingBusinessName,
+  businessAddress: payload.businessAddress,
+  legalInfo: payload.legalInfo,
+  bankAccount: payload.bankAccount,
+  stakeholder: payload.stakeholder,
+  acceptTerms: payload.acceptTerms,
+});
+
+const persistResolvedPaymentConnectionState = async (input: {
+  restaurant: any;
+  routeAccountId: string;
+  stakeholderId: string;
+  productConfigId: string;
+  productConfig: RazorpayRouteProductConfig;
+  payload: RestaurantPaymentConnectionOnboardingPayload;
+  mode: OnboardingUpdateMode;
+  metadataPatch?: Record<string, unknown>;
+}) => {
+  input.restaurant.paymentConnection = {
+    ...input.restaurant.paymentConnection,
+    provider: "RAZORPAY_ROUTE",
+    routeAccountId: input.routeAccountId,
+    stakeholderId: input.stakeholderId,
+    productConfigId: input.productConfigId,
+    onboardingLink: buildPaymentConnectionOnboardingLink(),
+    lastSubmittedAt: new Date(),
+    metadata: {
+      ...(input.restaurant.paymentConnection?.metadata ?? {}),
+      businessType: input.payload.businessType,
+      businessCategory: input.payload.businessCategory,
+      businessSubcategory: input.payload.businessSubcategory,
+      stakeholderEmail: input.payload.stakeholder.email,
+      linkedAccountMode: "route",
+      lastSubmittedPayload: normalizeOnboardingPayloadForStorage(input.payload),
+      lastUpdateMode: input.mode,
+      ...(input.metadataPatch ?? {}),
+    },
+  };
+
+  syncRestaurantPaymentConnectionState(input.restaurant, input.productConfig);
+  await input.restaurant.save();
+
+  return mapPaymentConnection(input.restaurant);
+};
+
+const upsertRestaurantPaymentConnectionDraft = async (input: {
+  restaurant: any;
+  payload: RestaurantPaymentConnectionOnboardingPayload;
+}) => {
+  let routeAccountId = input.restaurant.paymentConnection?.routeAccountId;
+  if (!routeAccountId) {
+    routeAccountId = await createLinkedAccountForRestaurant(input.restaurant, input.payload);
+  } else {
+    await updateLinkedAccountForRestaurant(routeAccountId, input.restaurant, input.payload);
+  }
+
+  let stakeholderId = input.restaurant.paymentConnection?.stakeholderId;
+  if (!stakeholderId) {
+    stakeholderId = await createStakeholderForRestaurant(routeAccountId, input.payload);
+  } else {
+    await updateStakeholderForRestaurant(routeAccountId, stakeholderId, input.payload);
+  }
+
+  let productConfigId = input.restaurant.paymentConnection?.productConfigId;
+  const requestedProductConfig = productConfigId
+    ? await fetchRouteProductConfig(routeAccountId, productConfigId)
+    : await requestRouteProductConfig(routeAccountId);
+
+  productConfigId = requestedProductConfig.id ?? productConfigId;
+
+  if (!productConfigId) {
+    throw new AppError("Razorpay did not return a Route product configuration id.", 502);
+  }
+
+  const updatedProductConfig = await updateRouteProductConfig(
+    routeAccountId,
+    productConfigId,
+    input.payload,
+  );
+
+  return persistResolvedPaymentConnectionState({
+    restaurant: input.restaurant,
+    routeAccountId,
+    stakeholderId,
+    productConfigId,
+    productConfig: updatedProductConfig,
+    payload: input.payload,
+    mode: OnboardingUpdateMode.PATCH,
+  });
+};
+
+const reinitiateRestaurantPaymentConnectionDraft = async (input: {
+  restaurant: any;
+  payload: RestaurantPaymentConnectionOnboardingPayload;
+  reinitiateReason?: string;
+}) => {
+  const previousConnection =
+    input.restaurant.paymentConnection?.routeAccountId ||
+    input.restaurant.paymentConnection?.stakeholderId ||
+    input.restaurant.paymentConnection?.productConfigId
+      ? {
+          routeAccountId: input.restaurant.paymentConnection?.routeAccountId ?? null,
+          stakeholderId: input.restaurant.paymentConnection?.stakeholderId ?? null,
+          productConfigId: input.restaurant.paymentConnection?.productConfigId ?? null,
+          activationStatus: input.restaurant.paymentConnection?.activationStatus ?? null,
+          replacedAt: new Date(),
+          reason: input.reinitiateReason ?? "reinitiate",
+        }
+      : null;
+
+  const routeAccountId = await createLinkedAccountForRestaurant(
+    input.restaurant,
+    input.payload,
+  );
+  const stakeholderId = await createStakeholderForRestaurant(routeAccountId, input.payload);
+  const requestedProductConfig = await requestRouteProductConfig(routeAccountId);
+  const productConfigId = requestedProductConfig.id;
+
+  if (!productConfigId) {
+    throw new AppError("Razorpay did not return a Route product configuration id.", 502);
+  }
+
+  const updatedProductConfig = await updateRouteProductConfig(
+    routeAccountId,
+    productConfigId,
+    input.payload,
+  );
+  const previousConnections = Array.isArray(
+    input.restaurant.paymentConnection?.metadata?.previousConnections,
+  )
+    ? [...(input.restaurant.paymentConnection?.metadata?.previousConnections as unknown[])]
+    : [];
+
+  if (previousConnection) {
+    previousConnections.unshift(previousConnection);
+  }
+
+  return persistResolvedPaymentConnectionState({
+    restaurant: input.restaurant,
+    routeAccountId,
+    stakeholderId,
+    productConfigId,
+    productConfig: updatedProductConfig,
+    payload: input.payload,
+    mode: OnboardingUpdateMode.REINITIATE,
+    metadataPatch: {
+      previousConnections,
+      reinitiatedFrom: previousConnection,
+    },
+  });
+};
+
 export const getRestaurantPaymentConnectionService = async (
   req: Request,
   restaurantId: string,
@@ -833,7 +1349,7 @@ export const getRestaurantPaymentConnectionService = async (
   return mapPaymentConnection(restaurant);
 };
 
-export const startRestaurantPaymentConnectionService = async (
+export const previewRestaurantPaymentConnectionService = async (
   req: Request,
   restaurantId: string,
   payload: RestaurantPaymentConnectionOnboardingPayload,
@@ -848,71 +1364,119 @@ export const startRestaurantPaymentConnectionService = async (
 
   assertRestaurantPaymentConnectionPrerequisites(restaurant);
 
-  let routeAccountId = restaurant.paymentConnection?.routeAccountId;
-  if (!routeAccountId) {
-    routeAccountId = await createLinkedAccountForRestaurant(restaurant, payload);
-    await persistPaymentConnectionDraft(restaurant, { routeAccountId });
-  } else {
-    await updateLinkedAccountForRestaurant(routeAccountId, restaurant, payload);
-  }
+  const plan = planPaymentConnectionUpdate(restaurant, payload);
 
-  let stakeholderId = restaurant.paymentConnection?.stakeholderId;
-  if (!stakeholderId) {
-    stakeholderId = await createStakeholderForRestaurant(routeAccountId, payload);
-    await persistPaymentConnectionDraft(restaurant, {
-      routeAccountId,
-      stakeholderId,
-    });
-  } else {
-    await updateStakeholderForRestaurant(routeAccountId, stakeholderId, payload);
-  }
-
-  let productConfigId = restaurant.paymentConnection?.productConfigId;
-  const requestedProductConfig = productConfigId
-    ? await fetchRouteProductConfig(routeAccountId, productConfigId)
-    : await requestRouteProductConfig(routeAccountId);
-
-  productConfigId = requestedProductConfig.id ?? productConfigId;
-
-  if (!productConfigId) {
-    throw new AppError("Razorpay did not return a Route product configuration id.", 502);
-  }
-
-  if (!restaurant.paymentConnection?.productConfigId) {
-    await persistPaymentConnectionDraft(restaurant, {
-      routeAccountId,
-      stakeholderId,
-      productConfigId,
-    });
-  }
-
-  const updatedProductConfig = await updateRouteProductConfig(
-    routeAccountId,
-    productConfigId,
-    payload,
-  );
-
-  restaurant.paymentConnection = {
-    ...restaurant.paymentConnection,
-    provider: "RAZORPAY_ROUTE",
-    routeAccountId,
-    stakeholderId,
-    productConfigId,
-    onboardingLink: buildPaymentConnectionOnboardingLink(),
-    lastSubmittedAt: new Date(),
-    metadata: {
-      ...(restaurant.paymentConnection?.metadata ?? {}),
-      businessType: payload.businessType,
-      businessCategory: payload.businessCategory,
-      businessSubcategory: payload.businessSubcategory,
-      linkedAccountMode: "route",
-    },
+  return {
+    mode: plan.mode,
+    changedFields: plan.changedFields,
+    immutableFields: plan.immutableFields,
+    warnings: plan.warnings,
+    providerLockWarnings: plan.providerLockWarnings,
+    requiresConfirmation: true,
+    confirmationToken: plan.confirmation.confirmationToken,
+    confirmationHash: plan.confirmation.confirmationHash,
+    confirmationExpiresAt: plan.confirmation.confirmationExpiresAt,
   };
-  syncRestaurantPaymentConnectionState(restaurant, updatedProductConfig);
+};
 
-  await restaurant.save();
+export const startRestaurantPaymentConnectionService = async (
+  req: Request,
+  restaurantId: string,
+  payload: StartRestaurantPaymentConnectionPayload,
+) => {
+  const restaurantObjectId = toRestaurantObjectId(restaurantId);
+  assertRestaurantAccess(req, restaurantId);
 
-  return mapPaymentConnection(restaurant);
+  const lock = await acquirePaymentConnectionLock(restaurantObjectId.toString(), "ONBOARD");
+  if (!lock.restaurant) {
+    throw new AppError("A payment onboarding update is already in progress.", 409);
+  }
+
+  try {
+    const restaurant = lock.restaurant;
+    const onboardingPayload = extractOnboardingPayload(payload);
+    assertRestaurantPaymentConnectionPrerequisites(restaurant);
+
+    const plan = planPaymentConnectionUpdate(
+      restaurant,
+      onboardingPayload,
+      payload.forceReinitiate === true,
+    );
+
+    if (payload.confirmationToken) {
+      verifyPaymentConnectionConfirmationToken({
+        restaurantId,
+        payload: onboardingPayload,
+        mode: plan.mode,
+        currentRouteAccountId: restaurant.paymentConnection?.routeAccountId,
+        confirmationToken: payload.confirmationToken,
+      });
+    } else if (
+      restaurant.paymentConnection?.routeAccountId &&
+      plan.mode === OnboardingUpdateMode.REINITIATE
+    ) {
+      throw new AppError(
+        "These changes require confirmation before re-initiating onboarding.",
+        409,
+        {
+          mode: plan.mode,
+          changedFields: plan.changedFields,
+          immutableFields: plan.immutableFields,
+          warnings: plan.warnings,
+          providerLockWarnings: plan.providerLockWarnings,
+          requiresConfirmation: true,
+          confirmationToken: plan.confirmation.confirmationToken,
+          confirmationHash: plan.confirmation.confirmationHash,
+          confirmationExpiresAt: plan.confirmation.confirmationExpiresAt,
+        },
+      );
+    }
+
+    try {
+      if (
+        restaurant.paymentConnection?.routeAccountId &&
+        plan.mode === OnboardingUpdateMode.REINITIATE
+      ) {
+        return await reinitiateRestaurantPaymentConnectionDraft({
+          restaurant,
+          payload: onboardingPayload,
+          reinitiateReason: payload.reinitiateReason,
+        });
+      }
+
+      return await upsertRestaurantPaymentConnectionDraft({
+        restaurant,
+        payload: onboardingPayload,
+      });
+    } catch (error) {
+      if (
+        plan.mode === OnboardingUpdateMode.PATCH &&
+        restaurant.paymentConnection?.routeAccountId &&
+        isPotentialProviderEditLockError(error)
+      ) {
+        throw new AppError(
+          "Razorpay rejected the in-place onboarding update. Preview again and confirm re-initiation to continue.",
+          409,
+          {
+            mode: OnboardingUpdateMode.REINITIATE,
+            changedFields: plan.changedFields,
+            immutableFields: plan.immutableFields,
+            warnings: [
+              ...plan.warnings,
+              ...plan.providerLockWarnings,
+            ],
+            providerLockDetected: true,
+          },
+        );
+      }
+
+      throw error;
+    }
+  } finally {
+    await releasePaymentConnectionLock(restaurantObjectId.toString(), lock.lockToken).catch(
+      () => undefined,
+    );
+  }
 };
 
 export const completeRestaurantPaymentConnectionService = async (

@@ -114,6 +114,21 @@ const RestaurantSchema = new Schema<IRestaurant>(
       lastSyncedAt: {
         type: Date,
       },
+      operationLock: {
+        token: {
+          type: String,
+        },
+        operationType: {
+          type: String,
+        },
+        acquiredAt: {
+          type: Date,
+        },
+        expiresAt: {
+          type: Date,
+          index: true,
+        },
+      },
       metadata: {
         type: Schema.Types.Mixed,
         default: {},

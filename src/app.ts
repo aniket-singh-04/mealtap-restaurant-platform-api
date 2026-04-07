@@ -17,6 +17,7 @@ import contactRoutes from "./routes/contact.routes";
 import menuRoutes from "./routes/menu.routes";
 import orderRoutes from "./routes/order.routes";
 import paymentRoutes from "./routes/payment.routes";
+import reportRoutes from "./routes/report.routes";
 import restaurantRoutes from "./routes/restaurant.routes";
 import subscriptionRoutes from "./routes/subscription.routes";
 import tableRoutes from "./routes/table.routes";
@@ -95,6 +96,7 @@ export const createApp = (): Application => {
   app.use(`${API_V1_PREFIX}/menu`, menuRoutes);
   app.use(`${API_V1_PREFIX}/orders`, orderRoutes);
   app.use(`${API_V1_PREFIX}/payments`, paymentRoutes);
+  app.use(`${API_V1_PREFIX}/reports`, reportRoutes);
   app.use(`${API_V1_PREFIX}/subscriptions`, subscriptionRoutes);
   app.use(`${API_V1_PREFIX}/tables`, tableRoutes);
   app.use(`${API_V1_PREFIX}/analytics`, analyticsRoutes);

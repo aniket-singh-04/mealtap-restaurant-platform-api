@@ -44,6 +44,27 @@ type LambdaRealtimeMessage = {
   sentAt: string;
 };
 
+const logRealtimeInfo = (
+  message: string,
+  details: Record<string, unknown> = {},
+) => {
+  console.info(`[realtime] ${message}`, details);
+};
+
+const logRealtimeWarn = (
+  message: string,
+  details: Record<string, unknown> = {},
+) => {
+  console.warn(`[realtime] ${message}`, details);
+};
+
+const logRealtimeError = (
+  message: string,
+  details: Record<string, unknown> = {},
+) => {
+  console.error(`[realtime] ${message}`, details);
+};
+
 const buildManagementEndpoint = (input: { domainName: string; stage: string }) => {
   const configuredEndpoint = ENV.REALTIME_WS_MANAGEMENT_ENDPOINT.trim();
   if (configuredEndpoint) {
@@ -287,10 +308,20 @@ const registerConnection = async (
       setDefaultsOnInsert: true,
     },
   );
+
+  logRealtimeInfo("connection registered", {
+    connectionId: requestContext.connectionId,
+    routeKey: requestContext.routeKey ?? "$connect",
+    userId: claims?.userId ?? null,
+    restaurantId: claims?.restaurantId ?? null,
+    branchCount: claims?.branchIds.length ?? 0,
+    managementEndpoint,
+  });
 };
 
 const removeConnection = async (connectionId: string) => {
   await RealtimeConnectionModel.deleteOne({ connectionId });
+  logRealtimeInfo("connection removed", { connectionId });
 };
 
 const subscribeConnectionToOrder = async (connectionId: string, orderId: string) => {
@@ -301,6 +332,11 @@ const subscribeConnectionToOrder = async (connectionId: string, orderId: string)
       $set: { lastSeenAt: new Date() },
     },
   );
+
+  logRealtimeInfo("order subscribed", {
+    connectionId,
+    orderId,
+  });
 };
 
 const subscribeConnectionToBranch = async (connectionId: string, branchId: string) => {
@@ -322,6 +358,11 @@ const subscribeConnectionToBranch = async (connectionId: string, branchId: strin
       $set: { lastSeenAt: new Date() },
     },
   );
+
+  logRealtimeInfo("branch subscribed", {
+    connectionId,
+    branchId,
+  });
 };
 
 const subscribeConnectionToRestaurant = async (
@@ -346,6 +387,11 @@ const subscribeConnectionToRestaurant = async (
       $set: { lastSeenAt: new Date() },
     },
   );
+
+  logRealtimeInfo("restaurant subscribed", {
+    connectionId,
+    restaurantId,
+  });
 };
 
 const handleSubscriptionRoute = async (
@@ -358,6 +404,11 @@ const handleSubscriptionRoute = async (
     if (orderId) {
       await subscribeConnectionToOrder(connectionId, orderId);
     } else {
+      logRealtimeWarn("order subscribe received without orderId", {
+        connectionId,
+        routeKey,
+        payload,
+      });
       await touchConnection(connectionId);
     }
     return;
@@ -368,6 +419,11 @@ const handleSubscriptionRoute = async (
     if (branchId) {
       await subscribeConnectionToBranch(connectionId, branchId);
     } else {
+      logRealtimeWarn("branch subscribe received without branchId", {
+        connectionId,
+        routeKey,
+        payload,
+      });
       await touchConnection(connectionId);
     }
     return;
@@ -378,11 +434,21 @@ const handleSubscriptionRoute = async (
     if (restaurantId) {
       await subscribeConnectionToRestaurant(connectionId, restaurantId);
     } else {
+      logRealtimeWarn("restaurant subscribe received without restaurantId", {
+        connectionId,
+        routeKey,
+        payload,
+      });
       await touchConnection(connectionId);
     }
     return;
   }
 
+  logRealtimeInfo("unhandled realtime route touched connection", {
+    connectionId,
+    routeKey,
+    payloadKeys: Object.keys(payload),
+  });
   await touchConnection(connectionId);
 };
 
@@ -418,6 +484,11 @@ export const emitRealtimeLambdaEvent = async (input: {
     .lean<Array<Pick<RealtimeConnectionRecord, "connectionId" | "managementEndpoint">>>();
 
   if (connections.length === 0) {
+    logRealtimeWarn("emit skipped with no matching connections", {
+      scope: input.scope,
+      targetId: input.targetId,
+      event: input.event,
+    });
     return 0;
   }
 
@@ -437,9 +508,37 @@ export const emitRealtimeLambdaEvent = async (input: {
     ),
   );
 
-  return deliveries.filter(
+  const successCount = deliveries.filter(
     (delivery: PromiseSettledResult<boolean>) => delivery.status === "fulfilled",
   ).length;
+
+  const failedDeliveries = deliveries
+    .filter(
+      (delivery): delivery is PromiseRejectedResult => delivery.status === "rejected",
+    )
+    .map((delivery) =>
+      delivery.reason instanceof Error ? delivery.reason.message : String(delivery.reason),
+    );
+
+  logRealtimeInfo("emit attempted", {
+    scope: input.scope,
+    targetId: input.targetId,
+    event: input.event,
+    matchedConnections: connections.length,
+    deliveredConnections: successCount,
+    failedConnections: failedDeliveries.length,
+  });
+
+  if (failedDeliveries.length > 0) {
+    logRealtimeError("emit failures detected", {
+      scope: input.scope,
+      targetId: input.targetId,
+      event: input.event,
+      failedDeliveries,
+    });
+  }
+
+  return successCount;
 };
 
 export const isRealtimeWebSocketEvent = (
@@ -494,6 +593,13 @@ export const handleRealtimeWebSocketEvent = async (
     const effectiveRouteKey =
       routeKey === "$default" ? getRouteKeyFromPayload(payload) || routeKey : routeKey;
 
+    logRealtimeInfo("websocket message received", {
+      connectionId,
+      routeKey,
+      effectiveRouteKey,
+      payloadKeys: Object.keys(payload),
+    });
+
     await handleSubscriptionRoute(effectiveRouteKey, connectionId, payload);
 
     return {
@@ -502,6 +608,13 @@ export const handleRealtimeWebSocketEvent = async (
     };
   } catch (error) {
     if (error instanceof AppError) {
+      logRealtimeWarn("websocket app error", {
+        connectionId,
+        routeKey,
+        statusCode: error.statusCode,
+        message: error.message,
+        details: error.details,
+      });
       return {
         statusCode: error.statusCode,
         body: JSON.stringify({
@@ -513,6 +626,12 @@ export const handleRealtimeWebSocketEvent = async (
 
     const message =
       error instanceof Error ? error.message : "Realtime websocket request failed.";
+
+    logRealtimeError("websocket unexpected error", {
+      connectionId,
+      routeKey,
+      message,
+    });
 
     return {
       statusCode: 500,

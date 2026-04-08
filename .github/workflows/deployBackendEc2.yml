@@ -34,7 +34,7 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -126,7 +126,7 @@ jobs:
           EC2_APP_DIR: ${{ secrets.EC2_APP_DIR }}
           EC2_API_SERVICE_NAME: ${{ secrets.EC2_API_SERVICE_NAME }}
           EC2_JOBS_SERVICE_NAME: ${{ secrets.EC2_JOBS_SERVICE_NAME }}
-          RESTART_JOBS: ${{ inputs.restart_jobs }}
+          RESTART_JOBS: ${{ github.event_name == 'workflow_dispatch' && inputs.restart_jobs || 'false' }}
           EC2_HEALTHCHECK_URL: ${{ secrets.EC2_HEALTHCHECK_URL }}
         run: |
           set -euo pipefail

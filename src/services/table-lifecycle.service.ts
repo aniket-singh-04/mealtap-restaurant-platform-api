@@ -10,88 +10,10 @@ import {
 import { OrderStatus } from "../types/orderTypes";
 import { BackgroundJobType, TableOccupancyStatus } from "../types/platformTypes";
 import { AppError } from "../utils/AppError";
-import { emitToBranch, emitToRestaurant } from "../utils/socket";
 
 const TABLE_COOLDOWN_MS = 20 * 60 * 1000;
 
 const toBranchObjectId = (branchId: string) => new Types.ObjectId(branchId);
-
-const emitTableOccupancyUpdate = (table: any) => {
-  const payload = {
-    tableId: table._id.toString(),
-    branchId: table.branchId.toString(),
-    restaurantId: table.restaurantId.toString(),
-    occupancyStatus: table.occupancyStatus,
-    activeOrderId: table.activeOrderId?.toString() ?? null,
-    cooldownEndsAt: table.cooldownEndsAt ?? null,
-    occupiedAt: table.occupiedAt ?? null,
-    version: table.occupancyVersion ?? 0,
-  };
-
-  emitToBranch(table.branchId.toString(), "table.occupancy.updated", payload);
-  emitToRestaurant(table.restaurantId.toString(), "table.occupancy.updated", payload);
-};
-
-export const buildKitchenStatusPayload = async (branchId: string) => {
-  const [summary, branch] = await Promise.all([
-    OrderModel.aggregate([
-      {
-        $match: {
-          branchId: toBranchObjectId(branchId),
-          OrderStatus: {
-            $in: [
-              OrderStatus.PLACED,
-              OrderStatus.ACCEPTANCE_EXPIRED,
-              OrderStatus.ACCEPTED,
-              OrderStatus.PREPARING,
-              OrderStatus.READY,
-            ],
-          },
-        },
-      },
-      {
-        $group: {
-          _id: "$OrderStatus",
-          count: { $sum: 1 },
-        },
-      },
-    ]),
-    BranchModel.findById(branchId).select("restaurantId").lean(),
-  ]);
-
-  const countsByStatus = summary.reduce<Record<string, number>>((acc, item) => {
-    acc[item._id] = item.count;
-    return acc;
-  }, {});
-
-  return {
-    branchId,
-    restaurantId: branch?.restaurantId?.toString() ?? "",
-    countsByStatus,
-  };
-};
-
-export const emitKitchenStatusUpdated = async (
-  branchId: string,
-  changedOrder?: {
-    _id?: { toString: () => string };
-    OrderStatus?: string;
-  },
-) => {
-  const payload = await buildKitchenStatusPayload(branchId);
-  const finalPayload = {
-    ...payload,
-    changedOrderId: changedOrder?._id?.toString() ?? null,
-    changedStatus: changedOrder?.OrderStatus ?? null,
-  };
-
-  if (payload.branchId) {
-    emitToBranch(payload.branchId, "kitchen.status.updated", finalPayload);
-  }
-  if (payload.restaurantId) {
-    emitToRestaurant(payload.restaurantId, "kitchen.status.updated", finalPayload);
-  }
-};
 
 export const occupyTableForOrderService = async (input: {
   tableId: string;
@@ -119,8 +41,6 @@ export const occupyTableForOrderService = async (input: {
   table.cooldownEndsAt = undefined;
   table.occupancyVersion = (table.occupancyVersion ?? 0) + 1;
   await table.save();
-
-  emitTableOccupancyUpdate(table);
   return table;
 };
 
@@ -153,8 +73,6 @@ export const moveTableToCooldownService = async (input: {
       occupancyVersion: table.occupancyVersion,
     },
   });
-
-  emitTableOccupancyUpdate(table);
   return table;
 };
 
@@ -183,8 +101,6 @@ export const freeTableService = async (input: {
   table.lastReleasedAt = new Date();
   table.occupancyVersion = (table.occupancyVersion ?? 0) + 1;
   await table.save();
-
-  emitTableOccupancyUpdate(table);
   return table;
 };
 

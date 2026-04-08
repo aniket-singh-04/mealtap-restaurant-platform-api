@@ -26,14 +26,6 @@ declare global {
       csrfToken?: string;
       rawBody?: string;
     }
-    interface Application {
-      socketServer?: {
-        emitToBranch: (branchId: string, event: string, payload: unknown) => void;
-        emitToRestaurant: (restaurantId: string, event: string, payload: unknown) => void;
-        emitToOrder: (orderId: string, event: string, payload: unknown) => void;
-        emitToUser: (userId: string, event: string, payload: unknown) => void;
-      };
-    }
   }
 }
 

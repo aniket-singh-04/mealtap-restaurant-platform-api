@@ -25,7 +25,7 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignaturePayload,
 } from "../utils/razorpay";
-import { emitPaymentUpdate as emitPaymentUpdateShared, syncOrderRefundState as syncOrderRefundStateShared } from "./payment-state.service";
+import { syncOrderRefundState as syncOrderRefundStateShared } from "./payment-state.service";
 import {
   createOrGetRefundRecordService as createOrGetRefundRecordDomainService,
   listRefundPolicyAndLogsForOrderService,
@@ -41,8 +41,6 @@ const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
       key_secret: ENV.RAZORPAY_SECRET,
     })
   : null;
-
-const emitPaymentUpdate = emitPaymentUpdateShared;
 
 const mapProviderError = (error: unknown, fallbackMessage: string) => {
   const providerError = error as {
@@ -506,10 +504,6 @@ export const capturePaymentAttemptService = async (input: {
   });
 
   session.endSession();
-
-  if (updatedOrder) {
-    emitPaymentUpdate(updatedOrder);
-  }
 
   return updatedAttempt;
 };

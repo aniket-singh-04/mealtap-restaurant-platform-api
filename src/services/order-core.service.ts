@@ -25,12 +25,10 @@ import {
   PaymentStatus as PaymentAttemptStatus,
 } from "../types/paymentTypes";
 import { AppError } from "../utils/AppError";
-import { emitToBranch, emitToOrder, emitToRestaurant, emitToUser } from "../utils/socket";
 import { UserRole } from "../types/userType";
 import { queueRefundsForCancelledOrderService } from "./payment-core.service";
 import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
 import {
-  emitKitchenStatusUpdated,
   occupyTableForOrderService,
   releaseTableForCancelledOrderService,
   releaseTableForCompletedOrderService,
@@ -183,46 +181,6 @@ const buildTransitionMap = (): Record<OrderStatus, OrderStatus[]> => ({
 });
 
 const allowedTransitions = buildTransitionMap();
-
-const emitOrderChange = (order: {
-  _id: Types.ObjectId;
-  restaurantId: Types.ObjectId;
-  branchId: Types.ObjectId;
-  userId: Types.ObjectId;
-  OrderStatus: OrderStatus;
-  stateVersion?: number;
-  paymentStatus: PaymentStatus;
-  paymentSnapshot?: {
-    advanceReceived: number;
-    remainingDue: number;
-  };
-  refundStatus?: RefundStatus;
-}) => {
-  const payload = {
-    orderId: order._id.toString(),
-    restaurantId: order.restaurantId.toString(),
-    branchId: order.branchId.toString(),
-    stateVersion: order.stateVersion ?? 1,
-    status: order.OrderStatus,
-    paymentStatus: order.paymentStatus,
-    refundStatus: order.refundStatus ?? RefundStatus.NOT_REQUIRED,
-    advanceReceived: order.paymentSnapshot?.advanceReceived ?? 0,
-    remainingDue: order.paymentSnapshot?.remainingDue ?? 0,
-  };
-
-  emitToBranch(order.branchId.toString(), "order.updated", payload);
-  emitToBranch(order.branchId.toString(), "order.status.changed", payload);
-  emitToBranch(order.branchId.toString(), "orders.updated", payload);
-  emitToRestaurant(order.restaurantId.toString(), "order.updated", payload);
-  emitToRestaurant(order.restaurantId.toString(), "order.status.changed", payload);
-  emitToRestaurant(order.restaurantId.toString(), "orders.updated", payload);
-  emitToOrder(order._id.toString(), "order.updated", payload);
-  emitToUser(order.userId.toString(), "order.updated", payload);
-  void emitKitchenStatusUpdated(order.branchId.toString(), {
-    _id: order._id,
-    OrderStatus: order.OrderStatus,
-  });
-};
 
 const buildItemsSnapshot = async (
   restaurantId: string,
@@ -561,30 +519,12 @@ export const createOrderService = async (
 
   session.endSession();
 
-  emitToUser(actor._id.toString(), "order.created", {
-    orderId: order._id.toString(),
-    stateVersion: order.stateVersion,
-    status: order.OrderStatus,
-  });
-  emitToBranch(order.branchId.toString(), "order.created", {
-    orderId: order._id.toString(),
-    stateVersion: order.stateVersion,
-    status: order.OrderStatus,
-  });
-  emitToRestaurant(order.restaurantId.toString(), "order.created", {
-    orderId: order._id.toString(),
-    stateVersion: order.stateVersion,
-    status: order.OrderStatus,
-  });
-
   if (tableId) {
     await occupyTableForOrderService({
       tableId: tableId.toString(),
       orderId: order._id.toString(),
     });
   }
-
-  emitOrderChange(order);
 
   return serializeOrder(order);
 };
@@ -717,8 +657,6 @@ export const modifyOrderService = async (
   }
   order.stateVersion = (order.stateVersion ?? 1) + 1;
   await order.save();
-
-  emitOrderChange(order);
   return serializeOrder(order);
 };
 
@@ -786,7 +724,6 @@ export const cancelOrderService = async (
     });
   }
 
-  emitOrderChange(order);
 };
 
 export const confirmCashOrderService = async (
@@ -874,9 +811,6 @@ export const confirmCashOrderService = async (
   });
 
   session.endSession();
-  if (updatedOrder) {
-    emitOrderChange(updatedOrder);
-  }
 
   return serializeOrder(updatedOrder);
 };
@@ -923,7 +857,6 @@ export const advanceOrderStatusService = async (
   }
 
   await order.save();
-  emitOrderChange(order);
   if (nextState === OrderStatus.COMPLETED && order.tableId) {
     await releaseTableForCompletedOrderService(order._id.toString());
   }
@@ -954,7 +887,6 @@ export const expireOrderAcceptanceWindowsService = async () => {
     });
 
     await order.save();
-    emitOrderChange(order);
     expiredCount += 1;
   }
 

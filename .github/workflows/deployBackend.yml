@@ -170,7 +170,6 @@ jobs:
           AWS_REGION: ${{ env.AWS_REGION }}
           PLATFORM_OWNER_EMAIL: ${{ secrets.PLATFORM_OWNER_EMAIL}}
           S3_PRIVATE_BUCKET: ${{ secrets.S3_PRIVATE_BUCKET }}
-          REALTIME_WS_MANAGEMENT_ENDPOINT: ${{ secrets.REALTIME_WS_MANAGEMENT_ENDPOINT }}
         run: |
           set -euo pipefail
           cat > write-lambda-env.mjs <<'EOF'
@@ -184,7 +183,6 @@ jobs:
               APP_BASE_URL: "https://mealtap.in",
               CORS_ORIGIN: "https://mealtap.in,https://www.mealtap.in",
               APP_RUNTIME: "lambda",
-              ENABLE_REALTIME: "true",
               ENABLE_BACKGROUND_JOBS: "true",
               MONGO_URI: process.env.MONGO_URI ?? "",
               MONGO_REPLICA_SET: process.env.MONGO_REPLICA_SET ?? "",
@@ -225,8 +223,6 @@ jobs:
               EMAIL_FROM: process.env.EMAIL_FROM ?? "",
               PLATFORM_OWNER_EMAIL: process.env.PLATFORM_OWNER_EMAIL ?? "",
               S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
-              REALTIME_WS_MANAGEMENT_ENDPOINT:
-                process.env.REALTIME_WS_MANAGEMENT_ENDPOINT ?? "",
             },
           };
 

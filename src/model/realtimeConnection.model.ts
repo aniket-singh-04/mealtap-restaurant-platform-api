@@ -1,5 +1,7 @@
-import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
+import mongoose, { type InferSchemaType, type Model } from "mongoose";
 import { UserRole } from "../types/userType";
+
+const { Schema, model, models } = mongoose;
 
 const realtimeConnectionSchema = new Schema(
   {

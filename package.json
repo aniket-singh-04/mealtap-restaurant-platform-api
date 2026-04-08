@@ -43,6 +43,7 @@
   "devDependencies": {
     "@types/aws-lambda": "^8.10.161",
     "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/hpp": "^0.2.6",
     "@types/jsonwebtoken": "^9.0.10",

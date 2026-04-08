@@ -67,6 +67,8 @@ export const ENV = {
   PLATFORM_OWNER_EMAIL: process.env.PLATFORM_OWNER_EMAIL ?? process.env.OWNER_EMAIL ?? "",
   AWS_REGION: getEnv("AWS_REGION", "ap-south-1"),
   S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
+  REALTIME_WS_MANAGEMENT_ENDPOINT:
+    process.env.REALTIME_WS_MANAGEMENT_ENDPOINT ?? "",
 };
 
 if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_WEBHOOK_SECRET) {
@@ -74,5 +76,4 @@ if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_WEBHOOK_SECRET) {
     "RAZORPAY_WEBHOOK_SECRET is not set. Razorpay webhook signature verification is effectively disabled.",
   );
 }
-
 

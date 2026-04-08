@@ -82,6 +82,15 @@ const decodeRealtimeBody = (event: LambdaRealtimeEvent) => {
   }
 };
 
+const getRouteKeyFromPayload = (payload: Record<string, unknown>) => {
+  const action = payload.action;
+  if (typeof action === "string" && action.trim()) {
+    return action.trim();
+  }
+
+  return "";
+};
+
 const extractTokenFromEvent = (event: LambdaRealtimeEvent) => {
   const queryToken =
     event.queryStringParameters?.token?.trim() ||
@@ -482,7 +491,10 @@ export const handleRealtimeWebSocketEvent = async (
     }
 
     const payload = decodeRealtimeBody(event);
-    await handleSubscriptionRoute(routeKey, connectionId, payload);
+    const effectiveRouteKey =
+      routeKey === "$default" ? getRouteKeyFromPayload(payload) || routeKey : routeKey;
+
+    await handleSubscriptionRoute(effectiveRouteKey, connectionId, payload);
 
     return {
       statusCode: 200,

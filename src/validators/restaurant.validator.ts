@@ -135,6 +135,42 @@ const paymentLegalInfoSchema = z
   })
   .strict();
 
+const normalizeRestaurantPaymentConnectionBodyInput = (input: unknown) => {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return input;
+  }
+
+  const record = input as Record<string, unknown>;
+  const nestedBusinessInfo = record.businessInfo;
+
+  if (!nestedBusinessInfo || typeof nestedBusinessInfo !== "object" || Array.isArray(nestedBusinessInfo)) {
+    return input;
+  }
+
+  const {
+    businessInfo: _businessInfo,
+    ...rest
+  } = record;
+  const businessInfo = nestedBusinessInfo as Record<string, unknown>;
+
+  return {
+    ...rest,
+    businessType: rest.businessType ?? businessInfo.businessType,
+    businessCategory: rest.businessCategory ?? businessInfo.businessCategory,
+    businessSubcategory: rest.businessSubcategory ?? businessInfo.businessSubcategory,
+    customerFacingBusinessName:
+      rest.customerFacingBusinessName ?? businessInfo.customerFacingBusinessName,
+  };
+};
+
+const withRestaurantPaymentConnectionBodyCompatibility = <TSchema extends z.ZodTypeAny>(
+  schema: TSchema,
+) =>
+  z.preprocess(
+    normalizeRestaurantPaymentConnectionBodyInput,
+    schema,
+  );
+
 const restaurantPaymentConnectionOnboardingBodyBaseSchema = z
   .object({
     businessType: z
@@ -281,12 +317,14 @@ export const restaurantPaymentConnectionOnboardSchema = z.object({
   params: z.object({
     restaurantId: z.string().min(1, "Restaurant ID is required"),
   }),
-  body: addRestaurantPaymentConnectionOnboardingRules(
-    restaurantPaymentConnectionOnboardingBodyBaseSchema.extend({
-      confirmationToken: z.string().trim().min(1).optional(),
-      forceReinitiate: z.boolean().optional(),
-      reinitiateReason: z.string().trim().min(3).max(300).optional(),
-    }),
+  body: withRestaurantPaymentConnectionBodyCompatibility(
+    addRestaurantPaymentConnectionOnboardingRules(
+      restaurantPaymentConnectionOnboardingBodyBaseSchema.extend({
+        confirmationToken: z.string().trim().min(1).optional(),
+        forceReinitiate: z.boolean().optional(),
+        reinitiateReason: z.string().trim().min(3).max(300).optional(),
+      }),
+    ),
   ),
 });
 
@@ -294,7 +332,9 @@ export const restaurantPaymentConnectionPreviewSchema = z.object({
   params: z.object({
     restaurantId: z.string().min(1, "Restaurant ID is required"),
   }),
-  body: restaurantPaymentConnectionOnboardingBodySchema,
+  body: withRestaurantPaymentConnectionBodyCompatibility(
+    restaurantPaymentConnectionOnboardingBodySchema,
+  ),
 });
 
 // =========================

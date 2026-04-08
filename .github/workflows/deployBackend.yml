@@ -183,7 +183,7 @@ jobs:
               APP_BASE_URL: "https://mealtap.in",
               CORS_ORIGIN: "https://mealtap.in,https://www.mealtap.in",
               APP_RUNTIME: "lambda",
-              ENABLE_REALTIME: "true",
+              ENABLE_REALTIME: "false",
               ENABLE_BACKGROUND_JOBS: "true",
               MONGO_URI: process.env.MONGO_URI ?? "",
               MONGO_REPLICA_SET: process.env.MONGO_REPLICA_SET ?? "",

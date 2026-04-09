@@ -337,6 +337,16 @@ export const restaurantPaymentConnectionPreviewSchema = z.object({
   ),
 });
 
+export const restaurantPaymentConnectionLifecycleSchema = z.object({
+  params: z.object({
+    restaurantId: z.string().min(1, "Restaurant ID is required"),
+  }),
+  body: z.object({
+    action: z.enum(["INACTIVATE", "REACTIVATE", "DELETE"]),
+    reason: z.string().trim().min(3).max(300).optional(),
+  }),
+});
+
 // =========================
 // Update Restaurant Schema
 // =========================

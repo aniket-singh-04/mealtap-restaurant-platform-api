@@ -19,6 +19,11 @@ import {
   SubscriptionPaymentStatus,
   SubscriptionStatus,
 } from "../types/subscriptionTypes";
+import {
+  buildActionEmailTemplate,
+  getEmailAppUrl,
+  getEmailBrandName,
+} from "../utils/emailTemplate";
 import { sendMail } from "./mail.service";
 
 const razorpay = ENV.RAZORPAY_KEY_ID && ENV.RAZORPAY_SECRET
@@ -231,21 +236,60 @@ const buildTrialSnapshot = () => ({
 });
 
 const sendRenewalReminder = async (subscription: any) => {
+  const brandName = getEmailBrandName();
   const owner = await UserModel.findById(subscription.ownerUserId).lean();
   if (!owner?.email) {
     return false;
   }
 
   const expiryDate = getEffectiveExpiryDate(subscription);
+  if (!expiryDate) {
+    return false;
+  }
+
+  const formattedExpiryDate = new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(expiryDate));
+  const subscriptionUrl = getEmailAppUrl("/subscriptions");
+
   await sendMail({
     to: owner.email,
-    subject: "Subscription renewal reminder",
-    text: `Your restaurant subscription will expire on ${new Date(
-      expiryDate,
-    ).toLocaleString()}. Renew it to keep restaurant operations active.`,
-    html: `<p>Your restaurant subscription will expire on <strong>${new Date(
-      expiryDate,
-    ).toLocaleString()}</strong>.</p><p>Renew it to keep restaurant operations active.</p>`,
+    subject: `Subscription renewal reminder - ${brandName}`,
+    text: [
+      `${brandName} subscription reminder`,
+      "",
+      `Your restaurant subscription is scheduled to expire on ${formattedExpiryDate}.`,
+      "",
+      "Renew now to keep orders, payments, and day-to-day restaurant operations running without interruption.",
+      "",
+      `Manage your subscription: ${subscriptionUrl}`,
+      "",
+      "If you have already renewed, no further action is required.",
+      "",
+      getEmailAppUrl(),
+    ].join("\n"),
+    html: buildActionEmailTemplate({
+      preheader: `Your restaurant subscription expires on ${formattedExpiryDate}.`,
+      eyebrow: "Billing reminder",
+      title: "Renew your subscription soon",
+      intro: "Your restaurant subscription is nearing the end of its current billing period.",
+      body: [
+        "Renew now to keep orders, payments, and day-to-day restaurant operations running without interruption.",
+      ],
+      details: [
+        { label: "Expires on", value: formattedExpiryDate },
+        { label: "Opens", value: "Subscriptions" },
+      ],
+      action: {
+        label: "Manage subscription",
+        href: subscriptionUrl,
+      },
+      note: "If you have already renewed, no further action is required.",
+    }),
   });
 
   return true;

@@ -1,6 +1,98 @@
 import { Schema, model } from "mongoose";
 import { IRestaurant } from "../types/restaurantTypes";
 
+const PaymentConnectionOperationLockSchema = new Schema(
+  {
+    token: {
+      type: String,
+    },
+    operationType: {
+      type: String,
+    },
+    acquiredAt: {
+      type: Date,
+    },
+    expiresAt: {
+      type: Date,
+      index: true,
+    },
+  },
+  {
+    _id: false,
+    id: false,
+  },
+);
+
+const PaymentConnectionSchema = new Schema(
+  {
+    provider: {
+      type: String,
+      enum: ["RAZORPAY_ROUTE"],
+      default: "RAZORPAY_ROUTE",
+    },
+    status: {
+      type: String,
+      enum: ["NOT_CONNECTED", "PENDING", "ACTIVE"],
+      default: "NOT_CONNECTED",
+    },
+    lifecycleStatus: {
+      type: String,
+      enum: ["ENABLED", "INACTIVE"],
+      default: "ENABLED",
+    },
+    routeAccountId: {
+      type: String,
+      index: true,
+      sparse: true,
+    },
+    stakeholderId: {
+      type: String,
+    },
+    productConfigId: {
+      type: String,
+    },
+    activationStatus: {
+      type: String,
+    },
+    onboardingLink: {
+      type: String,
+    },
+    chargesEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    payoutsEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    requirements: {
+      type: [String],
+      default: [],
+    },
+    lastSubmittedAt: {
+      type: Date,
+    },
+    lastSyncedAt: {
+      type: Date,
+    },
+    lifecycleChangedAt: {
+      type: Date,
+    },
+    operationLock: {
+      type: PaymentConnectionOperationLockSchema,
+      default: undefined,
+    },
+    metadata: {
+      type: Schema.Types.Mixed,
+      default: {},
+    },
+  },
+  {
+    _id: false,
+    id: false,
+  },
+);
+
 const RestaurantSchema = new Schema<IRestaurant>(
   {
     name: {
@@ -69,70 +161,8 @@ const RestaurantSchema = new Schema<IRestaurant>(
     },
 
     paymentConnection: {
-      provider: {
-        type: String,
-        enum: ["RAZORPAY_ROUTE"],
-        default: "RAZORPAY_ROUTE",
-      },
-      status: {
-        type: String,
-        enum: ["NOT_CONNECTED", "PENDING", "ACTIVE"],
-        default: "NOT_CONNECTED",
-      },
-      routeAccountId: {
-        type: String,
-        index: true,
-        sparse: true,
-      },
-      stakeholderId: {
-        type: String,
-      },
-      productConfigId: {
-        type: String,
-      },
-      activationStatus: {
-        type: String,
-      },
-      onboardingLink: {
-        type: String,
-      },
-      chargesEnabled: {
-        type: Boolean,
-        default: false,
-      },
-      payoutsEnabled: {
-        type: Boolean,
-        default: false,
-      },
-      requirements: {
-        type: [String],
-        default: [],
-      },
-      lastSubmittedAt: {
-        type: Date,
-      },
-      lastSyncedAt: {
-        type: Date,
-      },
-      operationLock: {
-        token: {
-          type: String,
-        },
-        operationType: {
-          type: String,
-        },
-        acquiredAt: {
-          type: Date,
-        },
-        expiresAt: {
-          type: Date,
-          index: true,
-        },
-      },
-      metadata: {
-        type: Schema.Types.Mixed,
-        default: {},
-      },
+      type: PaymentConnectionSchema,
+      default: () => ({}),
     },
 
     platformReview: {

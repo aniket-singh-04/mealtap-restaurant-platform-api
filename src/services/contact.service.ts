@@ -1,5 +1,11 @@
 import { ENV } from "../config/env";
 import { AppError } from "../utils/AppError";
+import {
+  buildNotificationEmailTemplate,
+  escapeEmailHtml,
+  getEmailAppUrl,
+  getEmailBrandName,
+} from "../utils/emailTemplate";
 import { normalizeEmail } from "../utils/security";
 import { sendMail } from "./mail.service";
 
@@ -8,14 +14,6 @@ type SubmitPlatformContactPayload = {
   phone: string;
   message: string;
 };
-
-const escapeHtml = (value: string) =>
-  value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 
 export const submitPlatformContactService = async (
   payload: SubmitPlatformContactPayload,
@@ -27,44 +25,58 @@ export const submitPlatformContactService = async (
   const email = normalizeEmail(payload.email);
   const phone = payload.phone.trim();
   const message = payload.message.trim();
-  const submittedAt = new Date().toISOString();
+  const brandName = getEmailBrandName();
+  const submittedAt = new Date();
+  const submittedAtLabel = new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(submittedAt);
+  const safeEmail = escapeEmailHtml(email);
+  const safePhone = escapeEmailHtml(phone);
 
-  const html = `
-    <div style="font-family: Arial, sans-serif; color: #2f241c; line-height: 1.6;">
-      <h2 style="margin-bottom: 12px;">New platform contact request</h2>
-      <p style="margin: 0 0 16px;">
-        A restaurant owner submitted a new message from the platform contact page.
-      </p>
-      <table cellpadding="0" cellspacing="0" border="0" style="width: 100%; max-width: 640px; border-collapse: collapse;">
-        <tr>
-          <td style="padding: 10px 0; font-weight: bold; width: 140px;">Sender email</td>
-          <td style="padding: 10px 0;">${escapeHtml(email)}</td>
-        </tr>
-        <tr>
-          <td style="padding: 10px 0; font-weight: bold;">Phone number</td>
-          <td style="padding: 10px 0;">${escapeHtml(phone)}</td>
-        </tr>
-        <tr>
-          <td style="padding: 10px 0; font-weight: bold;">Submitted at</td>
-          <td style="padding: 10px 0;">${escapeHtml(submittedAt)}</td>
-        </tr>
-      </table>
-      <div style="margin-top: 20px; padding: 16px; border: 1px solid #ead8c3; border-radius: 12px; background: #fff7ef;">
-        <p style="margin: 0 0 8px; font-weight: bold;">Message</p>
-        <p style="margin: 0; white-space: pre-wrap;">${escapeHtml(message)}</p>
-      </div>
-    </div>
-  `;
+  const html = buildNotificationEmailTemplate({
+    preheader: `New platform contact request from ${email}.`,
+    eyebrow: "Platform inbox",
+    title: "New contact request",
+    intro: "A restaurant owner submitted a message from the platform contact form.",
+    details: [
+      {
+        label: "Sender email",
+        valueHtml: `<a href="mailto:${safeEmail}" style="color: #26435F; text-decoration: none;">${safeEmail}</a>`,
+      },
+      {
+        label: "Phone",
+        valueHtml: `<a href="tel:${safePhone}" style="color: #26435F; text-decoration: none;">${safePhone}</a>`,
+      },
+      {
+        label: "Received",
+        value: submittedAtLabel,
+      },
+    ],
+    messageTitle: "Customer message",
+    message,
+    action: {
+      label: "Reply to sender",
+      href: `mailto:${email}`,
+    },
+    note: "Replies will go directly to the sender's email address.",
+    footerNote: `${brandName} platform notification.`,
+  });
 
   const text = [
     "New platform contact request",
     "",
     `Sender email: ${email}`,
     `Phone number: ${phone}`,
-    `Submitted at: ${submittedAt}`,
+    `Received at: ${submittedAtLabel}`,
     "",
     "Message:",
     message,
+    "",
+    `Platform: ${getEmailAppUrl()}`,
   ].join("\n");
 
   await sendMail({

@@ -9,6 +9,11 @@ import { ENV } from "../config/env";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import {
+  buildActionEmailTemplate,
+  getEmailAppUrl,
+  getEmailBrandName,
+} from "../utils/emailTemplate";
+import {
   generateOpaqueToken,
   normalizeEmail,
   sha256,
@@ -22,6 +27,7 @@ import {
 
 const MANAGED_ROLES = [UserRole.BRANCH_OWNER, UserRole.STAFF] as const;
 type ManagedRole = (typeof MANAGED_ROLES)[number];
+const EMAIL_LINK_TTL_MINUTES = 30;
 const ALLOWED_IMAGE_CONTENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -267,6 +273,7 @@ const requestOwnAccountUpdateVerification = async (
     phone?: string;
   },
 ) => {
+  const brandName = getEmailBrandName();
   const rawToken = generateOpaqueToken(24);
   const targetEmail = pendingChanges.email ?? currentEmail;
 
@@ -279,20 +286,48 @@ const requestOwnAccountUpdateVerification = async (
   await EmailVerificationTokenModel.create({
     userId: new Types.ObjectId(userId),
     tokenHash: sha256(rawToken),
-    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    expiresAt: new Date(Date.now() + EMAIL_LINK_TTL_MINUTES * 60 * 1000),
     purpose: "ACCOUNT_UPDATE",
     ...(pendingChanges.name !== undefined ? { pendingName: pendingChanges.name } : {}),
     ...(pendingChanges.email !== undefined ? { pendingEmail: pendingChanges.email } : {}),
     ...(pendingChanges.phone !== undefined ? { pendingPhone: pendingChanges.phone } : {}),
   });
 
-  const verificationUrl = `${ENV.APP_BASE_URL}/verify-email?userId=${userId}&token=${rawToken}`;
+  const verificationUrl = `${getEmailAppUrl("/verify-email")}?userId=${userId}&token=${rawToken}`;
 
   await sendMail({
     to: targetEmail,
-    subject: "Confirm your account changes",
-    text: `Confirm your account changes: ${verificationUrl}`,
-    html: `<p>Confirm your account changes by clicking <a href="${verificationUrl}">this link</a>.</p>`,
+    subject: `Confirm your account changes - ${brandName}`,
+    text: [
+      `${brandName} account update`,
+      "",
+      "We received a request to update your account details.",
+      "",
+      "Review and approve the changes with the secure link below:",
+      verificationUrl,
+      "",
+      `This link expires in ${EMAIL_LINK_TTL_MINUTES} minutes.`,
+      "",
+      "If you did not request this change, reset your password and review your account activity immediately.",
+      "",
+      getEmailAppUrl(),
+    ].join("\n"),
+    html: buildActionEmailTemplate({
+      preheader: `Review the pending changes to your ${brandName} account.`,
+      eyebrow: "Account security",
+      title: "Approve your account changes",
+      intro: "We received a request to update your account details.",
+      body: ["Review and approve the changes with the secure link below."],
+      details: [
+        { label: "Link expires in", value: `${EMAIL_LINK_TTL_MINUTES} minutes` },
+        { label: "Opens", value: "Verification page" },
+      ],
+      action: {
+        label: "Approve changes",
+        href: verificationUrl,
+      },
+      note: "If you did not request this change, reset your password and review your account activity immediately.",
+    }),
   });
 
   return targetEmail;

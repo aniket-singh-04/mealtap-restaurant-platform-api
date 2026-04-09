@@ -5,6 +5,7 @@ import {
   getRestaurantPaymentConnection,
   getRestaurantById,
   getAllRestaurants,
+  manageRestaurantPaymentConnectionLifecycle,
   previewRestaurantPaymentConnection,
   startRestaurantPaymentConnection,
   updateRestaurant,
@@ -14,6 +15,7 @@ import { validate } from "../middlewares/validate";
 import {
   createRestaurantSchema,
   restaurantIdParamSchema,
+  restaurantPaymentConnectionLifecycleSchema,
   restaurantPaymentConnectionOnboardSchema,
   restaurantPaymentConnectionPreviewSchema,
   updateRestaurantSchema,
@@ -85,6 +87,14 @@ router.post(
   authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
   validate(restaurantIdParamSchema),
   completeRestaurantPaymentConnection,
+);
+
+router.post(
+  "/:restaurantId/payment-connection/lifecycle",
+  protect,
+  authorize(UserRole.ADMIN, UserRole.RESTRO_OWNER),
+  validate(restaurantPaymentConnectionLifecycleSchema),
+  manageRestaurantPaymentConnectionLifecycle,
 );
 
 export default router;

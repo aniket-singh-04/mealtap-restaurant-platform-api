@@ -17,6 +17,7 @@ export interface IRestaurant {
   paymentConnection?: {
     provider?: "RAZORPAY_ROUTE";
     status?: "NOT_CONNECTED" | "PENDING" | "ACTIVE";
+    lifecycleStatus?: "ENABLED" | "INACTIVE";
     routeAccountId?: string;
     stakeholderId?: string;
     productConfigId?: string;
@@ -27,6 +28,7 @@ export interface IRestaurant {
     requirements?: string[];
     lastSubmittedAt?: Date;
     lastSyncedAt?: Date;
+    lifecycleChangedAt?: Date;
     operationLock?: {
       token?: string;
       operationType?: string;

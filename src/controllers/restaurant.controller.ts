@@ -6,6 +6,7 @@ import {
   getRestaurantPaymentConnectionService,
   getRestaurantByIdService,
   getAllRestaurantsService,
+  manageRestaurantPaymentConnectionLifecycleService,
   previewRestaurantPaymentConnectionService,
   startRestaurantPaymentConnectionService,
   updateRestaurantService,
@@ -174,6 +175,35 @@ export const completeRestaurantPaymentConnection = asyncHandler(
     res.status(200).json({
       success: true,
       message: "Razorpay Route activation status synced",
+      data,
+    });
+  },
+);
+
+export const manageRestaurantPaymentConnectionLifecycle = asyncHandler(
+  async (
+    req: Request<
+      { restaurantId: string },
+      {},
+      { action: "INACTIVATE" | "REACTIVATE" | "DELETE"; reason?: string }
+    >,
+    res: Response,
+  ) => {
+    const data = await manageRestaurantPaymentConnectionLifecycleService(
+      req,
+      req.params.restaurantId,
+      req.body,
+    );
+
+    const actionMessageMap = {
+      INACTIVATE: "Razorpay Route connection marked inactive",
+      REACTIVATE: "Razorpay Route connection reactivated",
+      DELETE: "Razorpay Route connection removed from this restaurant",
+    } as const;
+
+    res.status(200).json({
+      success: true,
+      message: actionMessageMap[req.body.action],
       data,
     });
   },

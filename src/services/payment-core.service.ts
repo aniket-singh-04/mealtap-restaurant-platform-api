@@ -85,6 +85,117 @@ const buildRazorpayReceipt = (input: {
 const isValidRazorpayLinkedAccountId = (value?: string | null) =>
   typeof value === "string" && /^acc_[A-Za-z0-9]{14}$/.test(value);
 
+const ROUTE_PRODUCT_WEBHOOK_EVENTS = new Set([
+  "product.route.under_review",
+  "product.route.needs_clarification",
+  "product.route.activated",
+]);
+
+const normalizeRouteRequirements = (
+  value: unknown,
+  prefix = "",
+  output: string[] = [],
+) => {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      normalizeRouteRequirements(entry, prefix, output);
+    }
+    return output;
+  }
+
+  if (typeof value === "string") {
+    output.push(prefix ? `${prefix}: ${value}` : value);
+    return output;
+  }
+
+  if (value && typeof value === "object") {
+    for (const [key, nestedValue] of Object.entries(value)) {
+      normalizeRouteRequirements(
+        nestedValue,
+        prefix ? `${prefix}.${key}` : key,
+        output,
+      );
+    }
+  }
+
+  return output;
+};
+
+const getRouteProductActivationStatus = (event: string, routeProductEntity: any) => {
+  if (
+    typeof routeProductEntity?.activation_status === "string" &&
+    routeProductEntity.activation_status.trim()
+  ) {
+    return routeProductEntity.activation_status;
+  }
+
+  if (event === "product.route.activated") {
+    return "activated";
+  }
+
+  if (event === "product.route.needs_clarification") {
+    return "needs_clarification";
+  }
+
+  if (event === "product.route.under_review") {
+    return "under_review";
+  }
+
+  return "pending";
+};
+
+const setRestaurantPaymentConnectionFields = (
+  restaurant: any,
+  patch: Record<string, unknown>,
+) => {
+  if (
+    !restaurant.paymentConnection ||
+    typeof restaurant.paymentConnection !== "object" ||
+    Array.isArray(restaurant.paymentConnection)
+  ) {
+    restaurant.set("paymentConnection", {});
+  }
+
+  for (const [field, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      continue;
+    }
+
+    restaurant.set(`paymentConnection.${field}`, value);
+  }
+};
+
+const getRestaurantPaymentConnectionLifecycleStatus = (restaurant: any) =>
+  restaurant.paymentConnection?.lifecycleStatus === "INACTIVE"
+    ? "INACTIVE"
+    : "ENABLED";
+
+const syncRestaurantPaymentConnectionFromRouteProduct = (
+  restaurant: any,
+  routeProductEntity: any,
+  event: string,
+) => {
+  const activationStatus = getRouteProductActivationStatus(event, routeProductEntity);
+  const isActive = activationStatus.toLowerCase() === "activated";
+
+  setRestaurantPaymentConnectionFields(restaurant, {
+    provider: "RAZORPAY_ROUTE",
+    lifecycleStatus: getRestaurantPaymentConnectionLifecycleStatus(restaurant),
+    ...(typeof routeProductEntity?.account_id === "string"
+      ? { routeAccountId: routeProductEntity.account_id }
+      : {}),
+    ...(typeof routeProductEntity?.id === "string"
+      ? { productConfigId: routeProductEntity.id }
+      : {}),
+    activationStatus,
+    status: isActive ? "ACTIVE" : "PENDING",
+    chargesEnabled: isActive,
+    payoutsEnabled: isActive,
+    requirements: normalizeRouteRequirements(routeProductEntity?.requirements),
+    lastSyncedAt: new Date(),
+  });
+};
+
 const recordWebhookEvent = async (input: {
   provider: string;
   eventId: string;
@@ -214,6 +325,16 @@ export const initiatePaymentService = async (input: {
     .select("paymentConnection")
     .lean();
 
+  const isLifecycleInactive =
+    restaurant?.paymentConnection?.lifecycleStatus === "INACTIVE";
+
+  if (isLifecycleInactive) {
+    throw new AppError(
+      "This restaurant has temporarily disabled its Route payment connection.",
+      409,
+    );
+  }
+
   if (
     !restaurant?.paymentConnection ||
     restaurant.paymentConnection.status !== "ACTIVE" ||
@@ -265,6 +386,13 @@ export const initiatePaymentService = async (input: {
 
   if (activeAttempt) {
     throw new AppError("A payment attempt is already pending for this order", 409);
+  }
+
+  if (!transferAccountId) {
+    throw new AppError(
+      "This restaurant payment connection is misconfigured. Sync the Route onboarding status before taking online payments.",
+      409,
+    );
   }
 
   const amount = getDueAmountForPurpose(order, input.purpose);
@@ -616,7 +744,13 @@ export const handleRazorpayWebhookEventService = async (input: {
   const event = input.payload?.event;
   const paymentEntity = input.payload?.payload?.payment?.entity;
   const refundEntity = input.payload?.payload?.refund?.entity;
-  const entityId = refundEntity?.id ?? paymentEntity?.id ?? paymentEntity?.order_id;
+  const routeProductEntity = input.payload?.payload?.product?.entity;
+  const entityId =
+    refundEntity?.id ??
+    paymentEntity?.id ??
+    paymentEntity?.order_id ??
+    routeProductEntity?.id ??
+    routeProductEntity?.account_id;
   const eventId = input.eventId ?? `${event}:${entityId ?? buildPayloadHash(input.rawBody)}`;
 
   const shouldProcess = await recordWebhookEvent({
@@ -684,6 +818,36 @@ export const handleRazorpayWebhookEventService = async (input: {
       refund.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
       await refund.save();
       await syncOrderRefundState(refund.orderId);
+    }
+  }
+
+  if (ROUTE_PRODUCT_WEBHOOK_EVENTS.has(event) && routeProductEntity) {
+    const productConfigId =
+      typeof routeProductEntity.id === "string" ? routeProductEntity.id : undefined;
+    const routeAccountId =
+      typeof routeProductEntity.account_id === "string"
+        ? routeProductEntity.account_id
+        : undefined;
+
+    const restaurant =
+      (productConfigId
+        ? await RestaurantModel.findOne({
+            "paymentConnection.productConfigId": productConfigId,
+          })
+        : null) ??
+      (routeAccountId
+        ? await RestaurantModel.findOne({
+            "paymentConnection.routeAccountId": routeAccountId,
+          })
+        : null);
+
+    if (restaurant) {
+      syncRestaurantPaymentConnectionFromRouteProduct(
+        restaurant,
+        routeProductEntity,
+        event,
+      );
+      await restaurant.save();
     }
   }
 

@@ -10,6 +10,12 @@ import Session from "../model/session.model";
 import { UserModel } from "../model/user.model";
 import { IUser, UserRole, UserStatus } from "../types/userType";
 import { AppError } from "../utils/AppError";
+import {
+  buildActionEmailTemplate,
+  buildOtpEmailTemplate,
+  getEmailAppUrl,
+  getEmailBrandName,
+} from "../utils/emailTemplate";
 import { normalizeEmail, sha256, generateOpaqueToken } from "../utils/security";
 import { createManagedUserService } from "./user.service";
 import { sendMail } from "./mail.service";
@@ -31,6 +37,7 @@ type RefreshTokenPayload = {
 
 const ACCESS_ISSUER = `${ENV.APP_NAME}-access`;
 const REFRESH_ISSUER = `${ENV.APP_NAME}-refresh`;
+const EMAIL_LINK_TTL_MINUTES = 30;
 
 const getExpiryDate = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
 const getOtpExpiryDate = () => new Date(Date.now() + ENV.OTP_TTL_MINUTES * 60 * 1000);
@@ -96,11 +103,34 @@ const sendOtpMail = async (input: {
   subject: string;
   introText: string;
 }) => {
+  const brandName = getEmailBrandName();
+  const expiresInText = `${ENV.OTP_TTL_MINUTES} minutes`;
+
   await sendMail({
     to: input.to,
-    subject: input.subject,
-    text: `${input.introText}. Your verification code is ${input.otp}. It expires in ${ENV.OTP_TTL_MINUTES} minutes.`,
-    html: `<p>${input.introText}.</p><p><strong>${input.otp}</strong></p><p>This code expires in ${ENV.OTP_TTL_MINUTES} minutes.</p>`,
+    subject: input.subject || `Your ${brandName} verification code`,
+    text: [
+      `${brandName} verification code`,
+      "",
+      input.introText || "Use the one-time passcode below to continue.",
+      "",
+      `Code: ${input.otp}`,
+      `Expires in: ${expiresInText}`,
+      "",
+      "If you did not request this code, you can safely ignore this email.",
+      "",
+      getEmailAppUrl(),
+    ].join("\n"),
+    html: buildOtpEmailTemplate({
+      preheader: `${input.otp} is your ${brandName} verification code.`,
+      eyebrow: "Account security",
+      title: "Your verification code",
+      intro:
+        input.introText || "Use the one-time passcode below to continue securely.",
+      code: input.otp,
+      expiresInText,
+      note: "If you did not request this code, you can safely ignore this email.",
+    }),
   });
 };
 
@@ -275,6 +305,7 @@ const sendVerificationEmail = async (input: {
   pendingPhone?: string;
   pendingPasswordHash?: string;
 }) => {
+  const brandName = getEmailBrandName();
   const rawToken = generateOpaqueToken(24);
   await EmailVerificationTokenModel.deleteMany({
     userId: input.userId,
@@ -285,7 +316,7 @@ const sendVerificationEmail = async (input: {
   await EmailVerificationTokenModel.create({
     userId: input.userId,
     tokenHash: sha256(rawToken),
-    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    expiresAt: new Date(Date.now() + EMAIL_LINK_TTL_MINUTES * 60 * 1000),
     purpose: input.purpose,
     ...(input.pendingName !== undefined ? { pendingName: input.pendingName } : {}),
     ...(input.pendingEmail !== undefined ? { pendingEmail: input.pendingEmail } : {}),
@@ -297,13 +328,63 @@ const sendVerificationEmail = async (input: {
 
   const targetPath =
     input.purpose === "PASSWORD_RESET" ? "/reset-password" : "/verify-email";
-  const verificationUrl = `${ENV.APP_BASE_URL}${targetPath}?userId=${input.userId}&token=${rawToken}`;
+  const verificationUrl = `${getEmailAppUrl(targetPath)}?userId=${input.userId}&token=${rawToken}`;
+  const templateByPurpose = {
+    EMAIL_VERIFICATION: {
+      eyebrow: "Email verification",
+      title: "Verify your email address",
+      actionLabel: "Verify email",
+      opensLabel: "Verification page",
+      note: "If you did not create this account, you can safely ignore this email.",
+    },
+    ACCOUNT_UPDATE: {
+      eyebrow: "Account security",
+      title: "Approve your account changes",
+      actionLabel: "Approve changes",
+      opensLabel: "Verification page",
+      note: "If you did not request these changes, reset your password and review your account activity.",
+    },
+    PASSWORD_RESET: {
+      eyebrow: "Password reset",
+      title: "Create a new password",
+      actionLabel: "Reset password",
+      opensLabel: "Password reset page",
+      note: "If you did not request a password reset, your current password will remain unchanged.",
+    },
+  } as const;
+  const emailTemplate = templateByPurpose[input.purpose];
 
   await sendMail({
     to: input.email,
-    subject: input.subject,
-    text: `${input.introText}: ${verificationUrl}`,
-    html: `<p>${input.introText} by clicking <a href="${verificationUrl}">this link</a>.</p>`,
+    subject: input.subject || `${emailTemplate.title} - ${brandName}`,
+    text: [
+      `${emailTemplate.title} - ${brandName}`,
+      "",
+      input.introText || "Use the secure link below to continue.",
+      "",
+      verificationUrl,
+      "",
+      `This link expires in ${EMAIL_LINK_TTL_MINUTES} minutes.`,
+      "",
+      emailTemplate.note,
+      "",
+      getEmailAppUrl(),
+    ].join("\n"),
+    html: buildActionEmailTemplate({
+      preheader: `${emailTemplate.title} with a secure link from ${brandName}.`,
+      eyebrow: emailTemplate.eyebrow,
+      title: emailTemplate.title,
+      intro: input.introText || "Use the secure link below to continue.",
+      details: [
+        { label: "Link expires in", value: `${EMAIL_LINK_TTL_MINUTES} minutes` },
+        { label: "Opens", value: emailTemplate.opensLabel },
+      ],
+      action: {
+        label: emailTemplate.actionLabel,
+        href: verificationUrl,
+      },
+      note: emailTemplate.note,
+    }),
   });
 };
 

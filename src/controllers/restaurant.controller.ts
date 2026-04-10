@@ -14,18 +14,24 @@ import {
 } from "../services/restaurant.service";
 
 
-const mapRestaurantResponse = (restaurant: any) => ({
-  id: restaurant?._id?.toString(),
-  name: restaurant.name,
-  legalName: restaurant.legalName,
-  gstNumber: restaurant.gstNumber,
-  supportEmail: restaurant.supportEmail,
-  supportPhone: restaurant.supportPhone,
-  isActive: restaurant.isActive,
-  isVerified: restaurant.isVerified,
-  createdAt: restaurant.createdAt,
-  updatedAt: restaurant.updatedAt,
-});
+const mapRestaurantResponse = (restaurant: any) => {
+  if (!restaurant) {
+    return null;
+  }
+
+  return {
+    id: restaurant._id?.toString(),
+    name: restaurant.name ?? "",
+    legalName: restaurant.legalName ?? "",
+    gstNumber: restaurant.gstNumber ?? "",
+    supportEmail: restaurant.supportEmail ?? "",
+    supportPhone: restaurant.supportPhone ?? "",
+    isActive: restaurant.isActive ?? false,
+    isVerified: restaurant.isVerified ?? false,
+    createdAt: restaurant.createdAt ?? null,
+    updatedAt: restaurant.updatedAt ?? null,
+  };
+};
 
 
 

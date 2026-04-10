@@ -14,6 +14,8 @@ import {
   markPaymentFailedService,
   refundPaymentService,
 } from "../services/payment-core.service";
+import { AppError } from "../utils/AppError";
+import { ENV } from "../config/env";
 
 export const createPayment = asyncHandler(
   async (req: Request<{ orderId: string }>, res: Response) => {
@@ -64,12 +66,21 @@ export const confirmPayment = asyncHandler(
 
 export const failPayment = asyncHandler(
   async (req: Request<{ paymentId: string }>, res: Response) => {
+    const code = typeof req.body?.code === "string" ? req.body.code.slice(0, 100) : undefined;
+    const message = typeof req.body?.message === "string" ? req.body.message.slice(0, 500) : undefined;
+    const retryable = typeof req.body?.retryable === "boolean" ? req.body.retryable : undefined;
+    const failureSource =
+      typeof req.body?.failureSource === "string" &&
+      ["CUSTOMER", "BANK", "GATEWAY", "INTERNAL"].includes(req.body.failureSource)
+        ? (req.body.failureSource as PaymentFailureSource)
+        : undefined;
+
     const payment = await markPaymentFailedService({
       paymentAttemptId: req.params.paymentId,
-      code: req.body?.code,
-      message: req.body?.message,
-      retryable: req.body?.retryable,
-      failureSource: req.body?.failureSource as PaymentFailureSource | undefined,
+      code,
+      message,
+      retryable,
+      failureSource,
     });
 
     res.status(200).json({
@@ -102,12 +113,15 @@ export const refundPayment = asyncHandler(
             ? "admin"
             : "system";
 
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 500) : undefined;
+
     const payment = await refundPaymentService({
       paymentAttemptId: req.params.paymentId,
       actorType,
       actorId: req.user?._id,
       idempotencyKey,
-      reason: req.body?.reason,
+      reason,
     });
 
     res.status(200).json({
@@ -137,6 +151,10 @@ export const razorpayWebhook = asyncHandler(
     const signature = req.headers["x-razorpay-signature"];
     const rawBody = req.rawBody ?? JSON.stringify(req.body);
 
+    if (ENV.NODE_ENV === "production" && typeof signature !== "string") {
+      throw new AppError("Missing webhook signature", 401);
+    }
+
     await handleRazorpayWebhookEventService({
       rawBody,
       signature: typeof signature === "string" ? signature : undefined,
@@ -150,3 +168,4 @@ export const razorpayWebhook = asyncHandler(
     return res.status(200).json({ success: true });
   },
 );
+

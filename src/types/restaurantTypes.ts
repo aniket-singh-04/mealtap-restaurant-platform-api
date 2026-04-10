@@ -1,5 +1,13 @@
 import { Types } from "mongoose";
 
+export interface IRestaurantPaymentConnectionRequirement {
+  field_reference?: string;
+  resolution_url?: string;
+  reason_code?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
 export interface IRestaurant {
   name: string;
   slug?: string;
@@ -25,7 +33,7 @@ export interface IRestaurant {
     onboardingLink?: string;
     chargesEnabled?: boolean;
     payoutsEnabled?: boolean;
-    requirements?: string[];
+    requirements?: IRestaurantPaymentConnectionRequirement[];
     lastSubmittedAt?: Date;
     lastSyncedAt?: Date;
     lifecycleChangedAt?: Date;

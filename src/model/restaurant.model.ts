@@ -66,7 +66,7 @@ const PaymentConnectionSchema = new Schema(
       default: false,
     },
     requirements: {
-      type: [String],
+      type: [Schema.Types.Mixed],
       default: [],
     },
     lastSubmittedAt: {

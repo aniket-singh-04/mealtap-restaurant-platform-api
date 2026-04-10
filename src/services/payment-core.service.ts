@@ -91,34 +91,35 @@ const ROUTE_PRODUCT_WEBHOOK_EVENTS = new Set([
   "product.route.activated",
 ]);
 
-const normalizeRouteRequirements = (
-  value: unknown,
-  prefix = "",
-  output: string[] = [],
-) => {
+const normalizeRouteRequirement = (value: unknown) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const record = value as Record<string, unknown>;
+  const normalizedEntries = Object.entries(record)
+    .map(([key, entryValue]) => [
+      key,
+      typeof entryValue === "string" ? entryValue.trim() : entryValue,
+    ] as const)
+    .filter(([, entryValue]) => entryValue !== undefined && entryValue !== "");
+
+  if (normalizedEntries.length === 0) {
+    return null;
+  }
+
+  return Object.fromEntries(normalizedEntries);
+};
+
+const normalizeRouteRequirements = (value: unknown) => {
   if (Array.isArray(value)) {
-    for (const entry of value) {
-      normalizeRouteRequirements(entry, prefix, output);
-    }
-    return output;
+    return value
+      .map((entry) => normalizeRouteRequirement(entry))
+      .filter((entry): entry is Record<string, unknown> => entry !== null);
   }
 
-  if (typeof value === "string") {
-    output.push(prefix ? `${prefix}: ${value}` : value);
-    return output;
-  }
-
-  if (value && typeof value === "object") {
-    for (const [key, nestedValue] of Object.entries(value)) {
-      normalizeRouteRequirements(
-        nestedValue,
-        prefix ? `${prefix}.${key}` : key,
-        output,
-      );
-    }
-  }
-
-  return output;
+  const requirement = normalizeRouteRequirement(value);
+  return requirement ? [requirement] : [];
 };
 
 const getRouteProductActivationStatus = (event: string, routeProductEntity: any) => {
@@ -141,7 +142,7 @@ const getRouteProductActivationStatus = (event: string, routeProductEntity: any)
     return "under_review";
   }
 
-  return "pending";
+  return "requested";
 };
 
 const setRestaurantPaymentConnectionFields = (
@@ -406,6 +407,7 @@ export const initiatePaymentService = async (input: {
           const razorpayOrder = await (razorpay as any).orders.create({
             amount,
             currency: "INR",
+            partial_payment: false,
             receipt: buildRazorpayReceipt({
               orderId: order._id,
               purpose: input.purpose,
@@ -417,17 +419,29 @@ export const initiatePaymentService = async (input: {
             },
             ...(transferAccountId
               ? {
-                  transfers: [
-                    {
-                      account: transferAccountId,
-                      amount,
-                      currency: "INR",
-                      notes: {
-                        orderId: order._id.toString(),
-                        purpose: input.purpose,
+                  transfers: (() => {
+                    const commissionBps = ENV.PLATFORM_COMMISSION_BPS;
+                    const platformCommission = commissionBps > 0
+                      ? Math.round((amount * commissionBps) / 10000)
+                      : 0;
+                    const transferAmount = amount - platformCommission;
+
+                    return [
+                      {
+                        account: transferAccountId,
+                        amount: transferAmount,
+                        currency: "INR",
+                        notes: {
+                          orderId: order._id.toString(),
+                          purpose: input.purpose,
+                          ...(platformCommission > 0
+                            ? { platformCommission: platformCommission.toString() }
+                            : {}),
+                        },
+                        on_hold: true,
                       },
-                    },
-                  ],
+                    ];
+                  })(),
                 }
               : {}),
           });
@@ -853,3 +867,57 @@ export const handleRazorpayWebhookEventService = async (input: {
 
   return { duplicate: false };
 };
+
+/**
+ * Release transfer holds for a completed order.
+ * When an order is placed with on_hold: true transfers, this function
+ * patches each transfer to on_hold: false after order completion,
+ * allowing Razorpay to settle funds to the linked account.
+ */
+export const releaseTransferHoldForOrderService = async (orderId: string) => {
+  if (!razorpay) {
+    return;
+  }
+
+  const attempts = await PaymentAttemptModel.find({
+    orderId: new Types.ObjectId(orderId),
+    status: PaymentStatus.CAPTURED,
+    providerOrderId: { $exists: true, $ne: null },
+  }).lean();
+
+  for (const attempt of attempts) {
+    if (!attempt.providerOrderId) {
+      continue;
+    }
+
+    try {
+      const orderWithTransfers = await (razorpay as any).orders.fetchTransferOrder(
+        attempt.providerOrderId,
+      );
+
+      const transfers =
+        orderWithTransfers?.transfers?.items ?? orderWithTransfers?.transfers ?? [];
+
+      for (const transfer of transfers) {
+        if (transfer.on_hold && transfer.id) {
+          try {
+            await (razorpay as any).transfers.edit(transfer.id, {
+              on_hold: false,
+            });
+          } catch (editError) {
+            console.error(
+              `Failed to release hold on transfer ${transfer.id} for order ${orderId}:`,
+              editError,
+            );
+          }
+        }
+      }
+    } catch (fetchError) {
+      console.error(
+        `Failed to fetch transfers for provider order ${attempt.providerOrderId}:`,
+        fetchError,
+      );
+    }
+  }
+};
+

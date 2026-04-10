@@ -66,10 +66,37 @@ export const ENV = {
   PLATFORM_OWNER_EMAIL: process.env.PLATFORM_OWNER_EMAIL ?? process.env.OWNER_EMAIL ?? "",
   AWS_REGION: getEnv("AWS_REGION", "ap-south-1"),
   S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
+  PLATFORM_COMMISSION_BPS: getNumberEnv("PLATFORM_COMMISSION_BPS", 0),
 };
 
 if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_WEBHOOK_SECRET) {
   console.warn(
     "RAZORPAY_WEBHOOK_SECRET is not set. Razorpay webhook signature verification is effectively disabled.",
   );
+}
+
+if (ENV.NODE_ENV === "production") {
+  const INSECURE_DEFAULTS = [
+    "dev-access-secret",
+    "dev-refresh-secret",
+    "dev-cookie-secret",
+    "dev-admin-access-secret",
+    "dev-admin-refresh-secret",
+  ];
+  const insecureKeys = [
+    ["JWT_ACCESS_SECRET", ENV.JWT_ACCESS_SECRET],
+    ["JWT_REFRESH_SECRET", ENV.JWT_REFRESH_SECRET],
+    ["JWT_SECRET", ENV.JWT_SECRET],
+    ["ADMIN_JWT_ACCESS_SECRET", ENV.ADMIN_JWT_ACCESS_SECRET],
+    ["ADMIN_JWT_REFRESH_SECRET", ENV.ADMIN_JWT_REFRESH_SECRET],
+    ["MY_COOKIE_SECRETE_KEY", ENV.MY_COOKIE_SECRETE_KEY],
+  ] as const;
+
+  for (const [key, value] of insecureKeys) {
+    if (INSECURE_DEFAULTS.includes(value)) {
+      throw new Error(
+        `FATAL: ${key} is using a default dev secret in production. Set a strong, unique value.`,
+      );
+    }
+  }
 }

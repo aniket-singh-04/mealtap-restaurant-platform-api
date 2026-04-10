@@ -244,6 +244,7 @@ export const processRefundByIdService = async (refundId: string) => {
     if (razorpay && attempt.providerPaymentId) {
       const providerRefund = await razorpay.payments.refund(attempt.providerPaymentId, {
         amount: refund.amount,
+        reverse_all: true,
         notes: {
           orderId: refund.orderId.toString(),
           paymentAttemptId: attempt._id.toString(),

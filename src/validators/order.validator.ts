@@ -74,6 +74,12 @@ export const cancelOrderSchema = z.object({
     orderId: z.string().min(1, "orderId is required"),
   }),
   body: z.object({
-    reason: z.string().max(250).optional(),
-  }).optional(),
+    reason: z.string().trim().max(250, "Reason must be 250 characters or fewer").optional(),
+  }),
+});
+
+export const restaurantOrdersParamSchema = z.object({
+  params: z.object({
+    restaurantId: z.string().min(1, "Restaurant ID is required"),
+  }),
 });

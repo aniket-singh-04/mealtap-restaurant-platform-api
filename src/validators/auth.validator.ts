@@ -6,14 +6,27 @@ import { UserRole } from "../types/userType";
 // =========================
 export const registerSchema = z.object({
   body: z.object({
-    name: z.string().min(2, "Name must be at least 2 characters"),
+    name: z
+      .string()
+      .trim()
+      .min(2, "Name must be at least 2 characters")
+      .refine(
+        (v) => !/[\u0000-\u001F\u007F]/.test(v),
+        "Name contains invalid characters",
+      ),
     email: z.string().email("Invalid email address"),
     phone: z
       .string()
       .regex(/^[0-9]{10}$/, "Phone number must be exactly 10 digits")
       .optional()
       .or(z.literal("")),
-    password: z.string().min(6, "Password must be at least 6 characters"),
+    password: z
+      .string()
+      .min(6, "Password must be at least 6 characters")
+      .refine(
+        (v) => v.trim().length > 0,
+        "Password must not be blank",
+      ),
     role: z.enum([UserRole.RESTRO_OWNER, UserRole.CUSTOMER]),
   }),
 });

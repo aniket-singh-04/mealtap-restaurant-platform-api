@@ -1,10 +1,12 @@
 import { z } from "zod";
 import {
   PAYMENT_CONNECTION_ACCOUNT_NUMBER_REGEX,
+  PAYMENT_CONNECTION_BUSINESS_PAN_FOURTH_CHAR_REGEX,
   PAYMENT_CONNECTION_GST_REGEX,
   PAYMENT_CONNECTION_IFSC_REGEX,
   PAYMENT_CONNECTION_PAN_REGEX,
   PAYMENT_CONNECTION_POSTAL_CODE_REGEX,
+  PAYMENT_CONNECTION_STAKEHOLDER_PAN_FOURTH_CHAR_REGEX,
   SUPPORTED_PAYMENT_CONNECTION_BUSINESS_CATEGORIES,
   SUPPORTED_PAYMENT_CONNECTION_BUSINESS_SUBCATEGORIES,
   SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES,
@@ -17,51 +19,107 @@ import {
   normalizeWhitespace,
 } from "../utils/security";
 
-const MAX_ADDRESS_LENGTH = 160;
-const MAX_CITY_LENGTH = 80;
-const MAX_STATE_LENGTH = 80;
-const MAX_NAME_LENGTH = 120;
-const MAX_BUSINESS_NAME_LENGTH = 255;
+const LINKED_ACCOUNT_NAME_MAX_LENGTH = 200;
+const CUSTOMER_FACING_BUSINESS_NAME_MAX_LENGTH = 255;
+const LINKED_ACCOUNT_ADDRESS_MAX_LENGTH = 100;
+const LINKED_ACCOUNT_CITY_MAX_LENGTH = 100;
+const LINKED_ACCOUNT_STATE_MAX_LENGTH = 32;
+const STAKEHOLDER_NAME_MAX_LENGTH = 255;
+const STAKEHOLDER_EMAIL_MAX_LENGTH = 132;
+const STAKEHOLDER_ADDRESS_MAX_LENGTH = 255;
+const STAKEHOLDER_CITY_MAX_LENGTH = 32;
+const STAKEHOLDER_STATE_MAX_LENGTH = 32;
+const STAKEHOLDER_POSTAL_CODE_MAX_LENGTH = 10;
 
-const requiredTextField = (label: string, minLength = 2, maxLength = MAX_NAME_LENGTH) =>
-  z
+const normalizeRouteCountry = (value?: string | null) => {
+  const normalized = normalizeOptionalText(value);
+  if (!normalized) {
+    return undefined;
+  }
+
+  const lowerCaseValue = normalized.toLowerCase();
+  if (normalized.toUpperCase() === "IN" || lowerCaseValue === "india") {
+    return "IN";
+  }
+
+  return normalized;
+};
+
+const requiredTextField = (label: string, options?: { minLength?: number; maxLength?: number }) => {
+  const minLength = options?.minLength ?? 1;
+
+  let schema = z
     .string()
     .transform(normalizeWhitespace)
-    .refine((value) => value.length >= minLength, `${label} is required`)
-    .refine(
-      (value) => value.length <= maxLength,
-      `${label} must be ${maxLength} characters or fewer`,
-    );
+    .refine((value) => value.length >= minLength, `${label} is required`);
 
-const optionalTextField = (maxLength = MAX_BUSINESS_NAME_LENGTH) =>
-  z
+  if (typeof options?.maxLength === "number") {
+    schema = schema.refine(
+      (value) => value.length <= options.maxLength!,
+      `${label} must be ${options.maxLength} characters or fewer`,
+    );
+  }
+
+  return schema;
+};
+
+const optionalTextField = (options?: { minLength?: number; maxLength?: number }) => {
+  let schema = z
     .string()
     .optional()
-    .transform((value) => normalizeOptionalText(value))
-    .refine(
-      (value) => value === undefined || value.length <= maxLength,
-      `Value must be ${maxLength} characters or fewer`,
+    .transform((value) => normalizeOptionalText(value));
+
+  if (typeof options?.minLength === "number") {
+    schema = schema.refine(
+      (value) => value === undefined || value.length >= options.minLength!,
+      `Value must be at least ${options.minLength} characters.`,
     );
+  }
 
-const countryField = z
+  if (typeof options?.maxLength === "number") {
+    schema = schema.refine(
+      (value) => value === undefined || value.length <= options.maxLength!,
+      `Value must be ${options.maxLength} characters or fewer.`,
+    );
+  }
+
+  return schema;
+};
+
+const routeCountryField = z
   .string()
-  .transform((value) => normalizeAlphaNumericCode(value))
-  .refine((value) => value === "IN", "Only India (IN) is supported.");
+  .transform((value) => normalizeRouteCountry(value))
+  .refine((value) => value === "IN", "Country must be IN or india.");
 
-const postalCodeField = z
+const optionalRouteCountryField = z
+  .string()
+  .optional()
+  .transform((value) => normalizeRouteCountry(value))
+  .refine((value) => value === undefined || value === "IN", "Country must be IN or india.");
+
+const linkedAccountPostalCodeField = z
   .string()
   .transform((value) => normalizeDigits(value))
   .refine(
     (value) => PAYMENT_CONNECTION_POSTAL_CODE_REGEX.test(value),
-    "Postal code must be a valid 6-digit PIN code",
+    "Postal code must be a valid 6-digit PIN code.",
   );
 
-const panField = z
+const stakeholderPostalCodeField = optionalTextField({
+  minLength: 2,
+  maxLength: STAKEHOLDER_POSTAL_CODE_MAX_LENGTH,
+});
+
+const stakeholderPanField = z
   .string()
   .transform((value) => normalizeAlphaNumericCode(value))
-  .refine((value) => PAYMENT_CONNECTION_PAN_REGEX.test(value), "Enter a valid PAN.");
+  .refine((value) => PAYMENT_CONNECTION_PAN_REGEX.test(value), "Enter a valid stakeholder PAN.")
+  .refine(
+    (value) => PAYMENT_CONNECTION_STAKEHOLDER_PAN_FOURTH_CHAR_REGEX.test(value),
+    "Stakeholder PAN must have P as the fourth character.",
+  );
 
-const optionalPanField = z
+const optionalBusinessPanField = z
   .string()
   .optional()
   .transform((value) => {
@@ -70,7 +128,12 @@ const optionalPanField = z
   })
   .refine(
     (value) => value === undefined || PAYMENT_CONNECTION_PAN_REGEX.test(value),
-    "Enter a valid PAN.",
+    "Enter a valid business PAN.",
+  )
+  .refine(
+    (value) =>
+      value === undefined || PAYMENT_CONNECTION_BUSINESS_PAN_FOURTH_CHAR_REGEX.test(value),
+    "Business PAN must use a supported fourth character.",
   );
 
 const optionalGstField = z
@@ -88,49 +151,104 @@ const optionalGstField = z
 const ifscField = z
   .string()
   .transform((value) => normalizeAlphaNumericCode(value))
-  .refine(
-    (value) => PAYMENT_CONNECTION_IFSC_REGEX.test(value),
-    "Enter a valid IFSC code.",
-  );
+  .refine((value) => PAYMENT_CONNECTION_IFSC_REGEX.test(value), "Enter a valid IFSC code.");
 
 const accountNumberField = z
   .string()
   .transform((value) => normalizeDigits(value))
   .refine(
     (value) => PAYMENT_CONNECTION_ACCOUNT_NUMBER_REGEX.test(value),
-    "Account number must be 6-18 digits.",
+    "Account number must be between 5 and 20 digits.",
   );
 
-const phoneField = z
+const optionalStakeholderPhoneField = z
   .string()
-  .transform((value) => normalizeDigits(value))
-  .refine((value) => /^[0-9]{10}$/.test(value), "Phone number must be exactly 10 digits.");
+  .optional()
+  .transform((value) => {
+    const normalized = normalizeOptionalText(value);
+    return normalized ? normalizeDigits(normalized) : undefined;
+  })
+  .refine(
+    (value) => value === undefined || /^[0-9]{8,11}$/.test(value),
+    "Stakeholder phone must be 8 to 11 digits.",
+  );
+
+const optionalPercentageOwnershipField = z.preprocess((value) => {
+  if (value === undefined || value === null || value === "" || value === 0 || value === "0") {
+    return undefined;
+  }
+
+  if (typeof value === "string") {
+    const normalized = normalizeWhitespace(value);
+    if (!normalized) {
+      return undefined;
+    }
+
+    const parsedNumber = Number(normalized);
+    return Number.isFinite(parsedNumber) ? parsedNumber : value;
+  }
+
+  return value;
+}, z
+  .number()
+  .positive("Ownership percentage must be greater than 0.")
+  .max(100, "Ownership percentage must be 100 or less.")
+  .refine(
+    (value) => Math.round(value * 100) === value * 100,
+    "Ownership percentage can have at most 2 decimal places.",
+  )
+  .optional());
 
 const paymentAddressSchema = z
   .object({
-    street1: requiredTextField("Street address", 3, MAX_ADDRESS_LENGTH),
-    street2: optionalTextField(MAX_ADDRESS_LENGTH),
-    city: requiredTextField("City", 2, MAX_CITY_LENGTH),
-    state: requiredTextField("State", 2, MAX_STATE_LENGTH),
-    postalCode: postalCodeField,
-    country: countryField.default("IN"),
+    street1: requiredTextField("Street address", { maxLength: LINKED_ACCOUNT_ADDRESS_MAX_LENGTH }),
+    street2: optionalTextField({ maxLength: LINKED_ACCOUNT_ADDRESS_MAX_LENGTH }),
+    city: requiredTextField("City", { maxLength: LINKED_ACCOUNT_CITY_MAX_LENGTH }),
+    state: requiredTextField("State", {
+      minLength: 2,
+      maxLength: LINKED_ACCOUNT_STATE_MAX_LENGTH,
+    }),
+    postalCode: linkedAccountPostalCodeField,
+    country: routeCountryField.default("IN"),
+  })
+  .strict();
+
+const stakeholderAddressSchema = z
+  .object({
+    street1: optionalTextField({
+      minLength: 10,
+      maxLength: STAKEHOLDER_ADDRESS_MAX_LENGTH,
+    }),
+    street2: optionalTextField({ maxLength: STAKEHOLDER_ADDRESS_MAX_LENGTH }),
+    city: optionalTextField({ minLength: 2, maxLength: STAKEHOLDER_CITY_MAX_LENGTH }),
+    state: optionalTextField({ minLength: 2, maxLength: STAKEHOLDER_STATE_MAX_LENGTH }),
+    postalCode: stakeholderPostalCodeField,
+    country: optionalRouteCountryField,
   })
   .strict();
 
 const paymentStakeholderSchema = z
   .object({
-    name: requiredTextField("Stakeholder name"),
-    email: z.string().email("Invalid stakeholder email").transform((value) => normalizeEmail(value)),
-    phone: phoneField,
-    pan: panField,
-    percentageOwnership: z.coerce.number().int().min(1).max(100).default(100),
-    address: paymentAddressSchema,
+    name: optionalTextField({ maxLength: STAKEHOLDER_NAME_MAX_LENGTH }),
+    email: z
+      .string()
+      .trim()
+      .email("Invalid stakeholder email")
+      .max(
+        STAKEHOLDER_EMAIL_MAX_LENGTH,
+        `Stakeholder email must be ${STAKEHOLDER_EMAIL_MAX_LENGTH} characters or fewer.`,
+      )
+      .transform((value) => normalizeEmail(value)),
+    phone: optionalStakeholderPhoneField,
+    pan: stakeholderPanField,
+    percentageOwnership: optionalPercentageOwnershipField,
+    address: stakeholderAddressSchema,
   })
   .strict();
 
 const paymentLegalInfoSchema = z
   .object({
-    pan: optionalPanField,
+    pan: optionalBusinessPanField,
     gst: optionalGstField,
   })
   .strict();
@@ -147,10 +265,7 @@ const normalizeRestaurantPaymentConnectionBodyInput = (input: unknown) => {
     return input;
   }
 
-  const {
-    businessInfo: _businessInfo,
-    ...rest
-  } = record;
+  const { businessInfo: _businessInfo, ...rest } = record;
   const businessInfo = nestedBusinessInfo as Record<string, unknown>;
 
   return {
@@ -165,11 +280,7 @@ const normalizeRestaurantPaymentConnectionBodyInput = (input: unknown) => {
 
 const withRestaurantPaymentConnectionBodyCompatibility = <TSchema extends z.ZodTypeAny>(
   schema: TSchema,
-) =>
-  z.preprocess(
-    normalizeRestaurantPaymentConnectionBodyInput,
-    schema,
-  );
+) => z.preprocess(normalizeRestaurantPaymentConnectionBodyInput, schema);
 
 const restaurantPaymentConnectionOnboardingBodyBaseSchema = z
   .object({
@@ -203,16 +314,9 @@ const restaurantPaymentConnectionOnboardingBodyBaseSchema = z
           ),
         "Business subcategory must be restaurant.",
       ),
-    customerFacingBusinessName: optionalTextField()
-      .refine(
-        (value) => value === undefined || value.length >= 2,
-        "Customer-facing business name must be at least 2 characters.",
-      )
-      .refine(
-        (value) =>
-          value === undefined || !/(https?:\/\/|www\.|<|>|mailto:)/i.test(value),
-        "Customer-facing business name cannot include links or markup.",
-      ),
+    customerFacingBusinessName: optionalTextField({
+      maxLength: CUSTOMER_FACING_BUSINESS_NAME_MAX_LENGTH,
+    }),
     businessAddress: paymentAddressSchema,
     legalInfo: paymentLegalInfoSchema,
     bankAccount: z
@@ -229,57 +333,18 @@ const restaurantPaymentConnectionOnboardingBodyBaseSchema = z
   })
   .strict();
 
-const addRestaurantPaymentConnectionOnboardingRules = <
-  TShape extends z.ZodRawShape,
->(
+const addRestaurantPaymentConnectionOnboardingRules = <TShape extends z.ZodRawShape>(
   schema: z.ZodObject<TShape>,
 ) =>
   schema.superRefine((data, ctx) => {
     const normalizedData =
       data as z.infer<typeof restaurantPaymentConnectionOnboardingBodyBaseSchema>;
-    const effectiveBusinessPan =
-      normalizedData.legalInfo.pan ?? normalizedData.stakeholder.pan;
 
     if (normalizedData.businessType === "partnership" && !normalizedData.legalInfo.pan) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["legalInfo", "pan"],
         message: "Business PAN is required for partnership onboarding.",
-      });
-    }
-
-    if (
-      normalizedData.businessType === "proprietorship" &&
-      normalizedData.legalInfo.pan &&
-      normalizedData.legalInfo.pan !== normalizedData.stakeholder.pan
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["legalInfo", "pan"],
-        message: "For proprietorship, the proprietor PAN must match the stakeholder PAN.",
-      });
-    }
-
-    if (
-      normalizedData.businessType === "proprietorship" &&
-      normalizedData.stakeholder.percentageOwnership !== 100
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["stakeholder", "percentageOwnership"],
-        message: "Ownership must be 100% for proprietorship onboarding.",
-      });
-    }
-
-    if (
-      normalizedData.legalInfo.gst &&
-      effectiveBusinessPan &&
-      normalizedData.legalInfo.gst.slice(2, 12) !== effectiveBusinessPan
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["legalInfo", "gst"],
-        message: "GST number must belong to the same PAN used for the business.",
       });
     }
   });
@@ -296,14 +361,21 @@ export const createRestaurantSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2, "Restaurant name must be at least 2 characters"),
     legalName: z.string().trim().optional(),
-    gstNumber: z.string().trim().optional(),
+    gstNumber: z
+      .string()
+      .trim()
+      .regex(
+        /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/,
+        "Enter a valid 15-character GST number",
+      )
+      .optional()
+      .or(z.literal("")),
     supportEmail: z.string().trim().email("Invalid support email"),
     supportPhone: z
       .string()
       .trim()
       .regex(/^[0-9]{10}$/, "Support phone must be exactly 10 digits"),
     isActive: z.boolean().optional(),
-    isVerified: z.boolean().optional(),
   }),
 });
 
@@ -358,7 +430,15 @@ export const updateRestaurantSchema = z.object({
     .object({
       name: z.string().trim().min(2, "Restaurant name must be at least 2 characters").optional(),
       legalName: z.string().trim().optional(),
-      gstNumber: z.string().trim().optional(),
+      gstNumber: z
+        .string()
+        .trim()
+        .regex(
+          /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/,
+          "Enter a valid 15-character GST number",
+        )
+        .optional()
+        .or(z.literal("")),
       supportEmail: z.string().trim().email("Invalid support email").optional(),
       supportPhone: z
         .string()
@@ -366,7 +446,6 @@ export const updateRestaurantSchema = z.object({
         .regex(/^[0-9]{10}$/, "Support phone must be exactly 10 digits")
         .optional(),
       isActive: z.boolean().optional(),
-      isVerified: z.boolean().optional(),
     })
     .refine((data) => Object.keys(data).length > 0, {
       message: "At least one field must be provided",

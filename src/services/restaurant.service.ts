@@ -15,7 +15,10 @@ import {
 } from "../repositories/payment-connection.repository";
 import { UserModel } from "../model/user.model";
 import { OnboardingUpdateMode } from "../types/platformTypes";
-import type { IRestaurant } from "../types/restaurantTypes";
+import type {
+  IRestaurant,
+  IRestaurantPaymentConnectionRequirement,
+} from "../types/restaurantTypes";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import { normalizeDigits, normalizeEmail, normalizeWhitespace } from "../utils/security";
@@ -49,18 +52,18 @@ type RestaurantPaymentConnectionOnboardingPayload = {
     beneficiaryName: string;
   };
   stakeholder: {
-    name: string;
+    name?: string;
     email: string;
-    phone: string;
+    phone?: string;
     pan: string;
-    percentageOwnership: number;
+    percentageOwnership?: number;
     address: {
-      street1: string;
+      street1?: string;
       street2?: string;
-      city: string;
-      state: string;
-      postalCode: string;
-      country: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      country?: string;
     };
   };
   acceptTerms: boolean;
@@ -87,6 +90,8 @@ type RazorpayRouteProductConfig = {
   requirements?: unknown;
 };
 
+type RazorpayRouteRequirement = IRestaurantPaymentConnectionRequirement;
+
 type RazorpayRouteLinkedAccount = {
   id?: string;
   email?: string;
@@ -112,6 +117,15 @@ type ApiValidationDetails = {
   fieldErrors: ApiFieldError[];
   provider?: "RAZORPAY_ROUTE";
   code?: string;
+  providerError?: {
+    code?: string;
+    description?: string;
+    source?: string;
+    step?: string;
+    reason?: string;
+    field?: string;
+    metadata?: Record<string, unknown>;
+  };
 };
 
 const createValidationDetails = (
@@ -154,6 +168,7 @@ const routeErrorFieldMap: Record<string, string> = {
   "addresses.residential.postal_code": "stakeholder.address.postalCode",
   "addresses.residential.country": "stakeholder.address.country",
   "settlements.account_number": "bankAccount.accountNumber",
+  "settlements.ifsc": "bankAccount.ifscCode",
   "settlements.ifsc_code": "bankAccount.ifscCode",
   "settlements.beneficiary_name": "bankAccount.beneficiaryName",
   tnc_accepted: "acceptTerms",
@@ -179,8 +194,9 @@ const buildLinkedAccountLegalInfo = (
 ) => {
   const legalInfo: Record<string, string> = {};
 
-  if (payload.businessType === "partnership") {
-    legalInfo.pan = getEffectiveBusinessPan(payload);
+  const effectivePan = getEffectiveBusinessPan(payload);
+  if (effectivePan) {
+    legalInfo.pan = effectivePan;
   }
 
   if (payload.legalInfo.gst) {
@@ -193,7 +209,7 @@ const buildLinkedAccountLegalInfo = (
 const getResolvedRestaurantLegalBusinessName = (restaurant: any) =>
   normalizeWhitespace(restaurant.legalName ?? "") ||
   normalizeWhitespace(restaurant.name ?? "") ||
-  undefined;
+  "Restaurant";
 
 const normalizeLinkedAccountProfileSnapshot = (value: unknown) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -320,8 +336,8 @@ const normalizeSupportPhone = (value: string) => {
 const normalizeRestaurantPayload = (payload: Partial<IRestaurant>) => {
   const updateData: Partial<IRestaurant> = {};
 
-  if (payload.name !== undefined) {
-    const name = payload.name.trim();
+  if (payload.name !== undefined && payload.name !== null) {
+    const name = String(payload.name).trim();
     if (name.length < 2) {
       throw new AppError("Restaurant name must be at least 2 characters.", 400);
     }
@@ -329,19 +345,19 @@ const normalizeRestaurantPayload = (payload: Partial<IRestaurant>) => {
   }
 
   if (payload.legalName !== undefined) {
-    updateData.legalName = payload.legalName.trim() || undefined;
+    updateData.legalName = payload.legalName ? String(payload.legalName).trim() || undefined : undefined;
   }
 
   if (payload.gstNumber !== undefined) {
-    updateData.gstNumber = payload.gstNumber.trim().toUpperCase() || undefined;
+    updateData.gstNumber = payload.gstNumber ? String(payload.gstNumber).trim().toUpperCase() || undefined : undefined;
   }
 
-  if (payload.supportEmail !== undefined) {
-    updateData.supportEmail = normalizeEmail(payload.supportEmail);
+  if (payload.supportEmail !== undefined && payload.supportEmail !== null) {
+    updateData.supportEmail = normalizeEmail(String(payload.supportEmail));
   }
 
-  if (payload.supportPhone !== undefined) {
-    updateData.supportPhone = normalizeSupportPhone(payload.supportPhone);
+  if (payload.supportPhone !== undefined && payload.supportPhone !== null) {
+    updateData.supportPhone = normalizeSupportPhone(String(payload.supportPhone));
   }
 
   if (payload.isActive !== undefined) {
@@ -366,6 +382,28 @@ const assertRouteKeysConfigured = () => {
 
 const buildRazorpayAuthHeader = () =>
   `Basic ${Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_SECRET}`).toString("base64")}`;
+
+const sanitizeRouteProviderError = (value: unknown) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const record = value as Record<string, unknown>;
+  const metadata =
+    record.metadata && typeof record.metadata === "object" && !Array.isArray(record.metadata)
+      ? (record.metadata as Record<string, unknown>)
+      : undefined;
+
+  return {
+    ...(typeof record.code === "string" ? { code: record.code } : {}),
+    ...(typeof record.description === "string" ? { description: record.description } : {}),
+    ...(typeof record.source === "string" ? { source: record.source } : {}),
+    ...(typeof record.step === "string" ? { step: record.step } : {}),
+    ...(typeof record.reason === "string" ? { reason: record.reason } : {}),
+    ...(typeof record.field === "string" ? { field: record.field } : {}),
+    ...(metadata ? { metadata } : {}),
+  };
+};
 
 const mapRouteApiError = async (response: Response) => {
   let payload: any = null;
@@ -392,6 +430,7 @@ const mapRouteApiError = async (response: Response) => {
     {
       provider: "RAZORPAY_ROUTE",
       code: typeof providerError?.code === "string" ? providerError.code : undefined,
+      providerError: sanitizeRouteProviderError(providerError),
     },
   );
 
@@ -433,37 +472,53 @@ const fetchRouteLinkedAccount = async (accountId: string) =>
 
 const normalizeCountry = (value?: string) => (value?.trim().toUpperCase() || "IN");
 
-const normalizeRouteRequirements = (
-  value: unknown,
-  prefix = "",
-  output: string[] = [],
-) => {
+const normalizeRouteRequirement = (value: unknown): RazorpayRouteRequirement | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const record = value as Record<string, unknown>;
+  const normalizedEntries = Object.entries(record)
+    .map(([key, entryValue]) => [
+      key,
+      typeof entryValue === "string" ? normalizeWhitespace(entryValue) : entryValue,
+    ] as const)
+    .filter(([, entryValue]) => entryValue !== undefined && entryValue !== "");
+
+  if (normalizedEntries.length === 0) {
+    return null;
+  }
+
+  return Object.fromEntries(normalizedEntries) as RazorpayRouteRequirement;
+};
+
+const normalizeRouteRequirements = (value: unknown): RazorpayRouteRequirement[] => {
   if (Array.isArray(value)) {
-    for (const entry of value) {
-      normalizeRouteRequirements(entry, prefix, output);
-    }
-    return output;
+    return value
+      .map((entry) => normalizeRouteRequirement(entry))
+      .filter((entry): entry is RazorpayRouteRequirement => entry !== null);
   }
 
-  if (typeof value === "string") {
-    output.push(prefix ? `${prefix}: ${value}` : value);
-    return output;
-  }
-
-  if (value && typeof value === "object") {
-    for (const [key, nestedValue] of Object.entries(value)) {
-      normalizeRouteRequirements(
-        nestedValue,
-        prefix ? `${prefix}.${key}` : key,
-        output,
-      );
-    }
-  }
-
-  return output;
+  const requirement = normalizeRouteRequirement(value);
+  return requirement ? [requirement] : [];
 };
 
 const PAYMENT_CONNECTION_CONFIRMATION_TTL_MS = 10 * 60 * 1000;
+
+const buildOptionalStakeholderAddress = (
+  address: RestaurantPaymentConnectionOnboardingPayload["stakeholder"]["address"],
+) => {
+  const normalizedAddress = {
+    ...(address.street1 ? { street1: address.street1 } : {}),
+    ...(address.street2 ? { street2: address.street2 } : {}),
+    ...(address.city ? { city: address.city } : {}),
+    ...(address.state ? { state: address.state } : {}),
+    ...(address.postalCode ? { postalCode: address.postalCode } : {}),
+    ...(address.country ? { country: normalizeCountry(address.country) } : {}),
+  };
+
+  return Object.keys(normalizedAddress).length > 0 ? normalizedAddress : undefined;
+};
 
 const normalizeOnboardingPayloadForStorage = (
   payload: RestaurantPaymentConnectionOnboardingPayload,
@@ -490,19 +545,12 @@ const normalizeOnboardingPayloadForStorage = (
     beneficiaryName: payload.bankAccount.beneficiaryName,
   },
   stakeholder: {
-    name: payload.stakeholder.name,
+    name: payload.stakeholder.name ?? undefined,
     email: payload.stakeholder.email,
-    phone: payload.stakeholder.phone,
+    phone: payload.stakeholder.phone ?? undefined,
     pan: payload.stakeholder.pan,
-    percentageOwnership: payload.stakeholder.percentageOwnership,
-    address: {
-      street1: payload.stakeholder.address.street1,
-      street2: payload.stakeholder.address.street2 ?? undefined,
-      city: payload.stakeholder.address.city,
-      state: payload.stakeholder.address.state,
-      postalCode: payload.stakeholder.address.postalCode,
-      country: normalizeCountry(payload.stakeholder.address.country),
-    },
+    percentageOwnership: payload.stakeholder.percentageOwnership ?? undefined,
+    address: buildOptionalStakeholderAddress(payload.stakeholder.address),
   },
   acceptTerms: payload.acceptTerms,
 });
@@ -959,7 +1007,7 @@ const syncRestaurantPaymentConnectionState = (
   restaurant: any,
   productConfig?: RazorpayRouteProductConfig | null,
 ) => {
-  const activationStatus = productConfig?.activation_status ?? "pending";
+  const activationStatus = productConfig?.activation_status ?? "requested";
   const requirements = normalizeRouteRequirements(productConfig?.requirements);
   const isActive = activationStatus.toLowerCase() === "activated";
 
@@ -1259,6 +1307,78 @@ const persistPaymentConnectionDraft = async (
   await restaurant.save();
 };
 
+const buildLinkedAccountProfilePayload = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => ({
+  category: payload.businessCategory,
+  subcategory: payload.businessSubcategory,
+  addresses: {
+    registered: {
+      street1: payload.businessAddress.street1,
+      ...(payload.businessAddress.street2
+        ? { street2: payload.businessAddress.street2 }
+        : {}),
+      city: payload.businessAddress.city,
+      state: payload.businessAddress.state,
+      postal_code: payload.businessAddress.postalCode,
+      country: normalizeCountry(payload.businessAddress.country),
+    },
+  },
+});
+
+const buildStakeholderResidentialAddressPayload = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => {
+  // Razorpay stakeholder residential address only has "street" (single field), not "street1"/"street2"
+  const streetParts = [
+    payload.stakeholder.address.street1,
+    payload.stakeholder.address.street2,
+  ].filter(Boolean).join(", ");
+
+  const residential = {
+    ...(streetParts ? { street: streetParts } : {}),
+    ...(payload.stakeholder.address.city ? { city: payload.stakeholder.address.city } : {}),
+    ...(payload.stakeholder.address.state ? { state: payload.stakeholder.address.state } : {}),
+    ...(payload.stakeholder.address.postalCode
+      ? { postal_code: payload.stakeholder.address.postalCode }
+      : {}),
+    ...(payload.stakeholder.address.country
+      ? { country: normalizeCountry(payload.stakeholder.address.country) }
+      : {}),
+  };
+
+  return Object.keys(residential).length > 0 ? { residential } : undefined;
+};
+
+const buildStakeholderPayload = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => {
+  const addresses = buildStakeholderResidentialAddressPayload(payload);
+
+  return {
+    ...(payload.stakeholder.name ? { name: payload.stakeholder.name } : {}),
+    email: payload.stakeholder.email,
+    ...(payload.stakeholder.pan
+      ? {
+          kyc: {
+            pan: payload.stakeholder.pan,
+          },
+        }
+      : {}),
+    ...(payload.stakeholder.phone
+      ? {
+          phone: {
+            primary: payload.stakeholder.phone,
+          },
+        }
+      : {}),
+    ...(typeof payload.stakeholder.percentageOwnership === "number"
+      ? { percentage_ownership: payload.stakeholder.percentageOwnership }
+      : {}),
+    ...(addresses ? { addresses } : {}),
+  };
+};
+
 const createLinkedAccountForRestaurant = async (
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
@@ -1270,26 +1390,12 @@ const createLinkedAccountForRestaurant = async (
       email: restaurant.supportEmail,
       phone: restaurant.supportPhone,
       legal_business_name: restaurant.legalName || restaurant.name,
-      customer_facing_business_name:
-        payload.customerFacingBusinessName || restaurant.name,
+      ...(payload.customerFacingBusinessName
+        ? { customer_facing_business_name: payload.customerFacingBusinessName }
+        : {}),
       business_type: payload.businessType,
-      contact_name: payload.stakeholder.name,
-      profile: {
-        category: payload.businessCategory,
-        subcategory: payload.businessSubcategory,
-        addresses: {
-          registered: {
-            street1: payload.businessAddress.street1,
-            ...(payload.businessAddress.street2
-              ? { street2: payload.businessAddress.street2 }
-              : {}),
-            city: payload.businessAddress.city,
-            state: payload.businessAddress.state,
-            postal_code: payload.businessAddress.postalCode,
-            country: normalizeCountry(payload.businessAddress.country),
-          },
-        },
-      },
+      ...(payload.stakeholder.name ? { contact_name: payload.stakeholder.name } : {}),
+      profile: buildLinkedAccountProfilePayload(payload),
       ...(legalInfo ? { legal_info: legalInfo } : {}),
     });
 
@@ -1320,25 +1426,11 @@ const updateLinkedAccountForRestaurant = async (
   return razorpayRouteRequest("PATCH", `/v2/accounts/${accountId}`, {
     phone: restaurant.supportPhone,
     legal_business_name: restaurant.legalName || restaurant.name,
-    customer_facing_business_name:
-      payload.customerFacingBusinessName || restaurant.name,
-    contact_name: payload.stakeholder.name,
-    profile: {
-      category: payload.businessCategory,
-      subcategory: payload.businessSubcategory,
-      addresses: {
-        registered: {
-          street1: payload.businessAddress.street1,
-          ...(payload.businessAddress.street2
-            ? { street2: payload.businessAddress.street2 }
-            : {}),
-          city: payload.businessAddress.city,
-          state: payload.businessAddress.state,
-          postal_code: payload.businessAddress.postalCode,
-          country: normalizeCountry(payload.businessAddress.country),
-        },
-      },
-    },
+    ...(payload.customerFacingBusinessName
+      ? { customer_facing_business_name: payload.customerFacingBusinessName }
+      : {}),
+    ...(payload.stakeholder.name ? { contact_name: payload.stakeholder.name } : {}),
+    profile: buildLinkedAccountProfilePayload(payload),
     ...(legalInfo ? { legal_info: legalInfo } : {}),
   });
 };
@@ -1350,33 +1442,7 @@ const createStakeholderForRestaurant = async (
   const stakeholder = await razorpayRouteRequest<{ id: string }>(
     "POST",
     `/v2/accounts/${accountId}/stakeholders`,
-    {
-      name: payload.stakeholder.name,
-      email: payload.stakeholder.email,
-      kyc: {
-        pan: payload.stakeholder.pan,
-      },
-      relationship: {
-        director: true,
-        executive: true,
-      },
-      phone: {
-        primary: payload.stakeholder.phone,
-      },
-      percentage_ownership: payload.stakeholder.percentageOwnership,
-      addresses: {
-        residential: {
-          street: payload.stakeholder.address.street1,
-          ...(payload.stakeholder.address.street2
-            ? { street2: payload.stakeholder.address.street2 }
-            : {}),
-          city: payload.stakeholder.address.city,
-          state: payload.stakeholder.address.state,
-          postal_code: payload.stakeholder.address.postalCode,
-          country: normalizeCountry(payload.stakeholder.address.country),
-        },
-      },
-    },
+    buildStakeholderPayload(payload),
   );
 
   return stakeholder.id;
@@ -1390,33 +1456,7 @@ const updateStakeholderForRestaurant = async (
   razorpayRouteRequest(
     "PATCH",
     `/v2/accounts/${accountId}/stakeholders/${stakeholderId}`,
-    {
-      name: payload.stakeholder.name,
-      email: payload.stakeholder.email,
-      kyc: {
-        pan: payload.stakeholder.pan,
-      },
-      relationship: {
-        director: true,
-        executive: true,
-      },
-      phone: {
-        primary: payload.stakeholder.phone,
-      },
-      percentage_ownership: payload.stakeholder.percentageOwnership,
-      addresses: {
-        residential: {
-          street: payload.stakeholder.address.street1,
-          ...(payload.stakeholder.address.street2
-            ? { street2: payload.stakeholder.address.street2 }
-            : {}),
-          city: payload.stakeholder.address.city,
-          state: payload.stakeholder.address.state,
-          postal_code: payload.stakeholder.address.postalCode,
-          country: normalizeCountry(payload.stakeholder.address.country),
-        },
-      },
-    },
+    buildStakeholderPayload(payload),
   );
 
 const requestRouteProductConfig = async (accountId: string) =>
@@ -1650,7 +1690,9 @@ const buildArchivedPaymentConnectionSnapshot = (input: {
   lifecycleStatus: getCurrentPaymentConnectionLifecycleStatus(input.restaurant),
   chargesEnabled: input.restaurant.paymentConnection?.chargesEnabled ?? false,
   payoutsEnabled: input.restaurant.paymentConnection?.payoutsEnabled ?? false,
-  requirements: [...(input.restaurant.paymentConnection?.requirements ?? [])],
+  requirements: (input.restaurant.paymentConnection?.requirements ?? []).map((requirement: any) =>
+    requirement && typeof requirement === "object" ? { ...requirement } : requirement,
+  ),
   action: input.action,
   reason: input.reason ?? null,
   archivedAt: new Date(),

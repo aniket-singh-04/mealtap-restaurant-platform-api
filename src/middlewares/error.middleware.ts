@@ -93,7 +93,11 @@ export const globalErrorHandler = (
       err.name === "TokenExpiredError" ? "Session expired" : "Unauthorized",
     );
   }
-  console.log(err)
+  if (process.env.NODE_ENV !== "production") {
+    console.error(`[${req.requestId ?? "n/a"}] Unhandled:`, err);
+  } else {
+    console.error(`[${req.requestId ?? "n/a"}] Unhandled: ${err.name}: ${err.message}`);
+  }
   const lowerCaseMessage =
     typeof err?.message === "string" ? err.message.toLowerCase() : "";
   if (

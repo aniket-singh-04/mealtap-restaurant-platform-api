@@ -26,7 +26,10 @@ import {
 } from "../types/paymentTypes";
 import { AppError } from "../utils/AppError";
 import { UserRole } from "../types/userType";
-import { queueRefundsForCancelledOrderService } from "./payment-core.service";
+import {
+  queueRefundsForCancelledOrderService,
+  releaseTransferHoldForOrderService,
+} from "./payment-core.service";
 import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
 import {
   occupyTableForOrderService,
@@ -857,8 +860,15 @@ export const advanceOrderStatusService = async (
   }
 
   await order.save();
-  if (nextState === OrderStatus.COMPLETED && order.tableId) {
-    await releaseTableForCompletedOrderService(order._id.toString());
+  if (nextState === OrderStatus.COMPLETED) {
+    // Release transfer holds so Razorpay settles funds to the restaurant
+    await releaseTransferHoldForOrderService(order._id.toString()).catch((err) =>
+      console.error(`Failed to release transfer hold for order ${orderId}:`, err),
+    );
+
+    if (order.tableId) {
+      await releaseTableForCompletedOrderService(order._id.toString());
+    }
   }
   return serializeOrder(order);
 };

@@ -54,12 +54,11 @@ type RestaurantPaymentConnectionOnboardingPayload = {
   stakeholder: {
     name?: string;
     email: string;
-    phone?: string;
+    phone?: string | number;
     pan: string;
     percentageOwnership?: number;
     address: {
-      street1?: string;
-      street2?: string;
+      street: string;
       city?: string;
       state?: string;
       postalCode?: string;
@@ -139,7 +138,6 @@ const createValidationDetails = (
 });
 
 const routeErrorFieldMap: Record<string, string> = {
-  email: "restaurant.supportEmail",
   phone: "restaurant.supportPhone",
   legal_business_name: "restaurant.legalName",
   customer_facing_business_name: "customerFacingBusinessName",
@@ -160,9 +158,7 @@ const routeErrorFieldMap: Record<string, string> = {
   "phone.primary": "stakeholder.phone",
   "kyc.pan": "stakeholder.pan",
   percentage_ownership: "stakeholder.percentageOwnership",
-  "addresses.residential.street": "stakeholder.address.street1",
-  "addresses.residential.street1": "stakeholder.address.street1",
-  "addresses.residential.street2": "stakeholder.address.street2",
+  "addresses.residential.street": "stakeholder.address.street",
   "addresses.residential.city": "stakeholder.address.city",
   "addresses.residential.state": "stakeholder.address.state",
   "addresses.residential.postal_code": "stakeholder.address.postalCode",
@@ -174,9 +170,15 @@ const routeErrorFieldMap: Record<string, string> = {
   tnc_accepted: "acceptTerms",
 };
 
-const mapRouteErrorField = (field?: string) => {
+const mapRouteErrorField = (field?: string, context?: { path?: string }) => {
   if (!field) {
     return undefined;
+  }
+
+  if (field === "email") {
+    return context?.path?.includes("/stakeholders")
+      ? "stakeholder.email"
+      : "restaurant.supportEmail";
   }
 
   return routeErrorFieldMap[field] ?? field;
@@ -405,7 +407,10 @@ const sanitizeRouteProviderError = (value: unknown) => {
   };
 };
 
-const mapRouteApiError = async (response: Response) => {
+const mapRouteApiError = async (
+  response: Response,
+  context?: { path?: string },
+) => {
   let payload: any = null;
   try {
     payload = await response.json();
@@ -423,6 +428,7 @@ const mapRouteApiError = async (response: Response) => {
 
   const mappedField = mapRouteErrorField(
     typeof providerError?.field === "string" ? providerError.field : undefined,
+    context,
   );
   const details = createValidationDetails(
     mappedField ? [{ field: mappedField, message }] : [],
@@ -447,6 +453,7 @@ const razorpayRouteRequest = async <T,>(
   body?: Record<string, unknown>,
 ) => {
   assertRouteKeysConfigured();
+  // console.log(body.profile)
 
   const response = await fetch(`https://api.razorpay.com${path}`, {
     method,
@@ -458,7 +465,7 @@ const razorpayRouteRequest = async <T,>(
   });
 
   if (!response.ok) {
-    throw await mapRouteApiError(response);
+    throw await mapRouteApiError(response, { path });
   }
 
   return (await response.json()) as T;
@@ -505,12 +512,64 @@ const normalizeRouteRequirements = (value: unknown): RazorpayRouteRequirement[] 
 
 const PAYMENT_CONNECTION_CONFIRMATION_TTL_MS = 10 * 60 * 1000;
 
+const buildSingleStakeholderStreet = (...values: Array<unknown>) => {
+  const normalizedValues = values
+    .flatMap((value) =>
+      typeof value === "string" ? [normalizeWhitespace(value) || undefined] : [],
+    )
+    .filter((value): value is string => Boolean(value));
+
+  return normalizedValues.length > 0 ? normalizedValues.join(", ") : undefined;
+};
+
+const normalizeLegacyStoredStakeholderAddress = (value: unknown) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+
+  const {
+    street1,
+    street2,
+    ...rest
+  } = value as Record<string, unknown>;
+
+  const street =
+    typeof rest.street === "string" ? normalizeWhitespace(rest.street) || undefined : undefined;
+  const normalizedStreet = street ?? buildSingleStakeholderStreet(street1, street2);
+
+  return {
+    ...rest,
+    ...(normalizedStreet ? { street: normalizedStreet } : {}),
+  };
+};
+
+const normalizeStoredOnboardingPayloadShape = (value: unknown) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+
+  const record = value as Record<string, unknown>;
+  const stakeholder = record.stakeholder;
+
+  if (!stakeholder || typeof stakeholder !== "object" || Array.isArray(stakeholder)) {
+    return record;
+  }
+
+  const stakeholderRecord = stakeholder as Record<string, unknown>;
+  return {
+    ...record,
+    stakeholder: {
+      ...stakeholderRecord,
+      address: normalizeLegacyStoredStakeholderAddress(stakeholderRecord.address),
+    },
+  };
+};
+
 const buildOptionalStakeholderAddress = (
   address: RestaurantPaymentConnectionOnboardingPayload["stakeholder"]["address"],
 ) => {
   const normalizedAddress = {
-    ...(address.street1 ? { street1: address.street1 } : {}),
-    ...(address.street2 ? { street2: address.street2 } : {}),
+    ...(address.street ? { street: address.street } : {}),
     ...(address.city ? { city: address.city } : {}),
     ...(address.state ? { state: address.state } : {}),
     ...(address.postalCode ? { postalCode: address.postalCode } : {}),
@@ -597,7 +656,9 @@ const getStoredOnboardingPayload = (restaurant: any) => {
     return undefined;
   }
 
-  return sortJsonValue(payload) as Record<string, unknown>;
+  return sortJsonValue(
+    normalizeStoredOnboardingPayloadShape(payload),
+  ) as Record<string, unknown>;
 };
 
 const getPaymentConnectionSavedOnboardingPayload = (restaurant: any) => {
@@ -1325,18 +1386,37 @@ const buildLinkedAccountProfilePayload = (
     },
   },
 });
+const buildUpdateLinkedAccountProfilePayload = (
+  payload: RestaurantPaymentConnectionOnboardingPayload,
+) => {
+  const requestPayload = {
+    category: payload.businessCategory,
+    subcategory: payload.businessSubcategory,
+    addresses: {
+      operation: {
+        street1: payload.businessAddress.street1,
+        ...(payload.businessAddress.street2
+          ? { street2: payload.businessAddress.street2 }
+          : {}),
+        city: payload.businessAddress.city,
+        state: payload.businessAddress.state,
+        postal_code: payload.businessAddress.postalCode,
+        country: normalizeCountry(payload.businessAddress.country),
+      },
+    },
+  };
+
+  console.log("Update Linked Account Profile Payload:", requestPayload);
+
+  return requestPayload;
+};
 
 const buildStakeholderResidentialAddressPayload = (
   payload: RestaurantPaymentConnectionOnboardingPayload,
 ) => {
-  // Razorpay stakeholder residential address only has "street" (single field), not "street1"/"street2"
-  const streetParts = [
-    payload.stakeholder.address.street1,
-    payload.stakeholder.address.street2,
-  ].filter(Boolean).join(", ");
 
   const residential = {
-    ...(streetParts ? { street: streetParts } : {}),
+    ...(payload.stakeholder.address.street ? { street: payload.stakeholder.address.street } : {}),
     ...(payload.stakeholder.address.city ? { city: payload.stakeholder.address.city } : {}),
     ...(payload.stakeholder.address.state ? { state: payload.stakeholder.address.state } : {}),
     ...(payload.stakeholder.address.postalCode
@@ -1368,7 +1448,7 @@ const buildStakeholderPayload = (
     ...(payload.stakeholder.phone
       ? {
           phone: {
-            primary: payload.stakeholder.phone,
+            primary: Number(payload.stakeholder.phone),
           },
         }
       : {}),
@@ -1430,7 +1510,7 @@ const updateLinkedAccountForRestaurant = async (
       ? { customer_facing_business_name: payload.customerFacingBusinessName }
       : {}),
     ...(payload.stakeholder.name ? { contact_name: payload.stakeholder.name } : {}),
-    profile: buildLinkedAccountProfilePayload(payload),
+    profile: buildUpdateLinkedAccountProfilePayload(payload),
     ...(legalInfo ? { legal_info: legalInfo } : {}),
   });
 };

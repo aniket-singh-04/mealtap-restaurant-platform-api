@@ -215,11 +215,10 @@ const paymentAddressSchema = z
 
 const stakeholderAddressSchema = z
   .object({
-    street1: optionalTextField({
+    street: optionalTextField({
       minLength: 10,
       maxLength: STAKEHOLDER_ADDRESS_MAX_LENGTH,
     }),
-    street2: optionalTextField({ maxLength: STAKEHOLDER_ADDRESS_MAX_LENGTH }),
     city: optionalTextField({ minLength: 2, maxLength: STAKEHOLDER_CITY_MAX_LENGTH }),
     state: optionalTextField({ minLength: 2, maxLength: STAKEHOLDER_STATE_MAX_LENGTH }),
     postalCode: stakeholderPostalCodeField,
@@ -253,6 +252,39 @@ const paymentLegalInfoSchema = z
   })
   .strict();
 
+const buildSingleStakeholderStreet = (...values: Array<unknown>) => {
+  const normalizedValues = values
+    .flatMap((value) =>
+      typeof value === "string"
+        ? [normalizeOptionalText(value)]
+        : [],
+    )
+    .filter((value): value is string => Boolean(value));
+
+  return normalizedValues.length > 0 ? normalizedValues.join(", ") : undefined;
+};
+
+const normalizeLegacyStakeholderAddressInput = (input: unknown) => {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return input;
+  }
+
+  const {
+    street1,
+    street2,
+    ...rest
+  } = input as Record<string, unknown>;
+
+  const street =
+    typeof rest.street === "string" ? normalizeOptionalText(rest.street) : undefined;
+  const normalizedStreet = street ?? buildSingleStakeholderStreet(street1, street2);
+
+  return {
+    ...rest,
+    ...(normalizedStreet ? { street: normalizedStreet } : {}),
+  };
+};
+
 const normalizeRestaurantPaymentConnectionBodyInput = (input: unknown) => {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return input;
@@ -260,21 +292,35 @@ const normalizeRestaurantPaymentConnectionBodyInput = (input: unknown) => {
 
   const record = input as Record<string, unknown>;
   const nestedBusinessInfo = record.businessInfo;
+  const normalizedRecord: Record<string, unknown> =
+    nestedBusinessInfo && typeof nestedBusinessInfo === "object" && !Array.isArray(nestedBusinessInfo)
+      ? (() => {
+          const { businessInfo: _businessInfo, ...rest } = record;
+          const businessInfo = nestedBusinessInfo as Record<string, unknown>;
 
-  if (!nestedBusinessInfo || typeof nestedBusinessInfo !== "object" || Array.isArray(nestedBusinessInfo)) {
-    return input;
+          return {
+            ...rest,
+            businessType: rest.businessType ?? businessInfo.businessType,
+            businessCategory: rest.businessCategory ?? businessInfo.businessCategory,
+            businessSubcategory: rest.businessSubcategory ?? businessInfo.businessSubcategory,
+            customerFacingBusinessName:
+              rest.customerFacingBusinessName ?? businessInfo.customerFacingBusinessName,
+          };
+        })()
+      : { ...record };
+
+  const stakeholder = normalizedRecord.stakeholder;
+  if (!stakeholder || typeof stakeholder !== "object" || Array.isArray(stakeholder)) {
+    return normalizedRecord;
   }
 
-  const { businessInfo: _businessInfo, ...rest } = record;
-  const businessInfo = nestedBusinessInfo as Record<string, unknown>;
-
+  const stakeholderRecord = stakeholder as Record<string, unknown>;
   return {
-    ...rest,
-    businessType: rest.businessType ?? businessInfo.businessType,
-    businessCategory: rest.businessCategory ?? businessInfo.businessCategory,
-    businessSubcategory: rest.businessSubcategory ?? businessInfo.businessSubcategory,
-    customerFacingBusinessName:
-      rest.customerFacingBusinessName ?? businessInfo.customerFacingBusinessName,
+    ...normalizedRecord,
+    stakeholder: {
+      ...stakeholderRecord,
+      address: normalizeLegacyStakeholderAddressInput(stakeholderRecord.address),
+    },
   };
 };
 

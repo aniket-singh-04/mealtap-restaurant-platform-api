@@ -34,7 +34,7 @@ import { UserRole } from "../types/userType";
 import checkAuth from "../middlewares/auth";
 import { protect } from "../middlewares/auth.middleware";
 import { normalizeEmail } from "../utils/security";
-import { verifyTurnstile } from "../middlewares/turnstile.middleware";
+
 import { asyncHandler } from "../utils/asyncHandler";
 
 const router = Router();
@@ -101,9 +101,9 @@ const passwordResetLimiter = rateLimit({
     : {}),
 });
 
-router.post("/register", authStartLimiter, asyncHandler(verifyTurnstile), validate(registerSchema), register);
+router.post("/register", authStartLimiter, validate(registerSchema), register);
 router.post("/register/verify-otp", authOtpLimiter, validate(verifyOtpSchema), verifyRegisterOtp);
-router.post("/login", authStartLimiter, asyncHandler(verifyTurnstile), validate(loginSchema), login);
+router.post("/login", authStartLimiter, validate(loginSchema), login);
 router.post("/login/verify-otp", authOtpLimiter, validate(verifyOtpSchema), verifyLoginOtp);
 router.post("/forgot-password", authStartLimiter, validate(forgotPasswordSchema), forgotPassword);
 router.post("/reset-password", passwordResetLimiter, validate(resetPasswordSchema), resetPassword);

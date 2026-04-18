@@ -67,6 +67,8 @@ export const ENV = {
   AWS_REGION: getEnv("AWS_REGION", "ap-south-1"),
   S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET ?? "",
   PLATFORM_COMMISSION_BPS: getNumberEnv("PLATFORM_COMMISSION_BPS", 0),
+  REDIS_URL: process.env.REDIS_URL ?? "",
+  TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY ?? "",
 };
 
 if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_WEBHOOK_SECRET) {

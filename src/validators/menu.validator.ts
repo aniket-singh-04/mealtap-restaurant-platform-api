@@ -21,6 +21,18 @@ const imageSchema = z
     path: ["s3Key"],
   });
 
+const videoSchema = z
+  .object({
+    url: z.string().trim().optional(),
+    s3Key: z.string().trim().optional(),
+    mimeType: z.string().trim().optional(),
+    sizeBytes: z.coerce.number().int().nonnegative().optional(),
+  })
+  .refine((v) => Boolean(v.url || v.s3Key), {
+    message: "Video URL or S3 key is required",
+    path: ["s3Key"],
+  });
+
 const ratingSchema = z.object({
   average: z.coerce.number().min(0).max(5),
   count: z.coerce.number().int().nonnegative(),
@@ -37,6 +49,7 @@ const menuBodySchema = z.object({
   addOns: z.array(addOnSchema).optional().default([]),
   category: z.string().trim().min(1, "Category is required"),
   images: z.array(imageSchema).optional().default([]),
+  video: videoSchema.optional().nullable().default(null),
   isVeg: z.coerce.boolean().optional(),
   isSpicy: z.coerce.boolean().optional(),
   has3DModel: z.coerce.boolean().optional(),

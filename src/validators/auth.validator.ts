@@ -28,6 +28,7 @@ export const registerSchema = z.object({
         "Password must not be blank",
       ),
     role: z.enum([UserRole.RESTRO_OWNER, UserRole.CUSTOMER]),
+    turnstileToken: z.string().optional(),
   }),
 });
 
@@ -44,6 +45,7 @@ export const loginSchema = z.object({
         .optional()
         .or(z.literal("")),
       password: z.string().min(6, "Password must be at least 6 characters"),
+      turnstileToken: z.string().optional(),
     })
     .refine(
       (data) => (data.email && data.email !== "") || (data.phone && data.phone !== ""),

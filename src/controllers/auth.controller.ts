@@ -20,8 +20,8 @@ import { AppError } from "../utils/AppError";
 
 const refreshCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
+  secure: true,
+  sameSite: "strict" as const,
   signed: true,
 };
 

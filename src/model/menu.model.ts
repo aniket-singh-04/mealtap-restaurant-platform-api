@@ -87,6 +87,31 @@ const ImageSchema = new Schema(
 );
 
 /**
+ * Video Subdocument (optional short video ≤ 15 s)
+ */
+const VideoSchema = new Schema(
+  {
+    s3Key: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    mimeType: {
+      type: String,
+      trim: true,
+    },
+    sizeBytes: {
+      type: Number,
+      min: 0,
+    },
+  },
+  {
+    _id: false,
+    versionKey: false,
+  }
+);
+
+/**
  * Main Menu Schema
  */
 const MenuSchema = new Schema(
@@ -139,6 +164,14 @@ const MenuSchema = new Schema(
     images: {
       type: [ImageSchema],
       default: [],
+    },
+
+    /**
+     * Optional short video (≤ 15 s, MP4 / WebM, ≤ 10 MB)
+     */
+    video: {
+      type: VideoSchema,
+      default: null,
     },
 
     isVeg: {

@@ -6,7 +6,9 @@ import helmet from "helmet";
 import mongoSanitize from "express-mongo-sanitize";
 import hpp from "hpp";
 import rateLimit from "express-rate-limit";
+import { RedisStore } from "rate-limit-redis";
 import { ENV } from "./config/env";
+import { redis, redisSendCommand } from "./config/redis";
 import { getAllowedCorsOrigins, getAppRuntime } from "./config/runtime";
 import { globalErrorHandler } from "./middlewares/error.middleware";
 import analyticsRoutes from "./routes/analytics.routes";
@@ -83,6 +85,14 @@ export const createApp = (): Application => {
       limit: 300,
       standardHeaders: true,
       legacyHeaders: false,
+      ...(redisSendCommand
+        ? {
+            store: new RedisStore({
+              sendCommand: redisSendCommand,
+              prefix: "rl:global:",
+            }),
+          }
+        : {}),
     }),
   );
 

@@ -1,5 +1,7 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
+import { RedisStore } from "rate-limit-redis";
+import { redisSendCommand } from "../config/redis";
 import {
   register,
   login,
@@ -32,6 +34,8 @@ import { UserRole } from "../types/userType";
 import checkAuth from "../middlewares/auth";
 import { protect } from "../middlewares/auth.middleware";
 import { normalizeEmail } from "../utils/security";
+import { verifyTurnstile } from "../middlewares/turnstile.middleware";
+import { asyncHandler } from "../utils/asyncHandler";
 
 const router = Router();
 
@@ -53,6 +57,14 @@ const authStartLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) =>
     buildIdentityRateLimitKey(req.body ?? {}, req.ip ?? "unknown"),
+  ...(redisSendCommand
+    ? {
+        store: new RedisStore({
+          sendCommand: redisSendCommand,
+          prefix: "rl:auth-start:",
+        }),
+      }
+    : {}),
 });
 
 const authOtpLimiter = rateLimit({
@@ -62,6 +74,14 @@ const authOtpLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) =>
     `${req.ip ?? "unknown"}:${String(req.body?.challengeId ?? "challenge")}`,
+  ...(redisSendCommand
+    ? {
+        store: new RedisStore({
+          sendCommand: redisSendCommand,
+          prefix: "rl:auth-otp:",
+        }),
+      }
+    : {}),
 });
 
 const passwordResetLimiter = rateLimit({
@@ -71,11 +91,19 @@ const passwordResetLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) =>
     `${req.ip ?? "unknown"}:${String(req.body?.userId ?? "reset")}`,
+  ...(redisSendCommand
+    ? {
+        store: new RedisStore({
+          sendCommand: redisSendCommand,
+          prefix: "rl:auth-pwd:",
+        }),
+      }
+    : {}),
 });
 
-router.post("/register", authStartLimiter, validate(registerSchema), register);
+router.post("/register", authStartLimiter, asyncHandler(verifyTurnstile), validate(registerSchema), register);
 router.post("/register/verify-otp", authOtpLimiter, validate(verifyOtpSchema), verifyRegisterOtp);
-router.post("/login", authStartLimiter, validate(loginSchema), login);
+router.post("/login", authStartLimiter, asyncHandler(verifyTurnstile), validate(loginSchema), login);
 router.post("/login/verify-otp", authOtpLimiter, validate(verifyOtpSchema), verifyLoginOtp);
 router.post("/forgot-password", authStartLimiter, validate(forgotPasswordSchema), forgotPassword);
 router.post("/reset-password", passwordResetLimiter, validate(resetPasswordSchema), resetPassword);

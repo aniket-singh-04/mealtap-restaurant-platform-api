@@ -5,13 +5,14 @@ import { OrderModel as CartItemModel } from "../model/cartItem.model";
 import { MenuModel } from "../model/menu.model";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
-import { MenuImage, MenuType } from "../types/menuType";
+import { MenuImage, MenuType, MenuVideo } from "../types/menuType";
 import {
   deleteStoredObject,
   getSignedReadUrl,
   getSignedUploadUrl,
 } from "./s3.service";
 import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
+import { validateVideoFromS3 } from "./video-validation.service";
 
 type ViewMenuOptions = {
   restaurantId?: string;
@@ -25,6 +26,16 @@ const ALLOWED_IMAGE_CONTENT_TYPES = new Set([
   "image/webp",
   "image/gif",
   "image/avif",
+]);
+
+const ALLOWED_VIDEO_CONTENT_TYPES = new Set([
+  "video/mp4",
+  "video/webm",
+]);
+
+const ALLOWED_UPLOAD_CONTENT_TYPES = new Set([
+  ...ALLOWED_IMAGE_CONTENT_TYPES,
+  ...ALLOWED_VIDEO_CONTENT_TYPES,
 ]);
 
 const toObjectId = (value: string, fieldName: string) => {
@@ -125,11 +136,11 @@ const isHttpAssetUrl = (value: string) => /^https?:\/\//i.test(value);
 
 const isInlineAssetUrl = (value: string) => /^data:/i.test(value);
 
-const assertAllowedImageContentType = (contentType: string) => {
+const assertAllowedUploadContentType = (contentType: string) => {
   const normalized = normalizeContentType(contentType);
-  if (!ALLOWED_IMAGE_CONTENT_TYPES.has(normalized)) {
+  if (!ALLOWED_UPLOAD_CONTENT_TYPES.has(normalized)) {
     throw new AppError(
-      "Only JPEG, PNG, WebP, GIF, and AVIF image uploads are allowed.",
+      "Only JPEG, PNG, WebP, GIF, AVIF images and MP4, WebM videos are allowed.",
       400,
     );
   }
@@ -174,6 +185,26 @@ const normalizeImages = (images: MenuImage[] = [], restaurantId?: string) =>
     }))
     .sort((left, right) => (left.displayOrder ?? 0) - (right.displayOrder ?? 0));
 
+const normalizeVideo = (
+  video: MenuVideo | null | undefined,
+  restaurantId?: string,
+): { s3Key: string; mimeType?: string; sizeBytes?: number } | null => {
+  if (!video) return null;
+
+  const s3Key = (video.s3Key ?? video.url ?? "").trim();
+  if (!s3Key) return null;
+
+  const validatedKey = restaurantId
+    ? assertMenuImageReference(restaurantId, s3Key)
+    : s3Key;
+
+  return {
+    s3Key: validatedKey,
+    mimeType: video.mimeType?.trim(),
+    sizeBytes: video.sizeBytes,
+  };
+};
+
 const getStorageKeys = (
   images: Array<{ s3Key?: string; url?: string }> = [],
 ) =>
@@ -210,7 +241,7 @@ const cleanupOrphanedStorageKeys = async (
     }
 
     const stillReferenced = await MenuModel.exists({
-      "images.s3Key": key,
+      $or: [{ "images.s3Key": key }, { "video.s3Key": key }],
       ...(excludeMenuId ? { _id: { $ne: new Types.ObjectId(excludeMenuId) } } : {}),
     });
 
@@ -248,6 +279,7 @@ const buildMenuDocument = (
   addOns: normalizeAddOns(payload.addOns),
   category: payload.category.trim(),
   images,
+  video: normalizeVideo(payload.video, payload.restaurantId),
   isVeg: payload.isVeg ?? true,
   isSpicy: payload.isSpicy ?? false,
   has3DModel: payload.has3DModel ?? false,
@@ -289,6 +321,15 @@ const serializeMenu = async (menu: any) => {
     })),
   );
 
+  const video = menu.video?.s3Key
+    ? {
+        s3Key: menu.video.s3Key,
+        mimeType: menu.video.mimeType,
+        sizeBytes: menu.video.sizeBytes,
+        url: await resolveMenuImageUrl(restaurantId, menu.video.s3Key),
+      }
+    : null;
+
   return {
     ...menu,
     _id: menu._id?.toString?.() ?? menu._id,
@@ -298,6 +339,7 @@ const serializeMenu = async (menu: any) => {
     avgRating: menu.avgRating ?? menu.rating?.average ?? 0,
     totalRatings: menu.totalRatings ?? menu.rating?.count ?? 0,
     images,
+    video,
     image: images?.[0]?.url ?? "",
   };
 };
@@ -373,6 +415,13 @@ export const createMenuService = async (req: Request, payload: MenuType) => {
   await assertRestaurantBranchRelation(payload.restaurantId, branchIds);
   assertMenuWriteAccess(req, payload.restaurantId, branchIds);
   const normalizedImages = normalizeImages(payload.images ?? [], payload.restaurantId);
+
+  /* ── Video: server-side validation ──────────────────────────────── */
+  const normalizedVideo = normalizeVideo(payload.video, payload.restaurantId);
+  if (normalizedVideo?.s3Key && !isHttpAssetUrl(normalizedVideo.s3Key)) {
+    await validateVideoFromS3(normalizedVideo.s3Key, normalizedVideo.mimeType);
+  }
+
   const menusToCreate = branchIds.map((branchId) => ({
     ...buildMenuDocument(payload, branchId, normalizedImages),
     menuVersion: 1,
@@ -447,9 +496,27 @@ export const updateMenuService = async (
     throw new AppError("Menu item not found", 404);
   }
 
+  /* ── Video: server-side validation (only if changed) ────────────── */
+  const nextVideo = normalizeVideo(payload.video, payload.restaurantId);
+  if (
+    nextVideo?.s3Key &&
+    !isHttpAssetUrl(nextVideo.s3Key) &&
+    nextVideo.s3Key !== existingMenu.video?.s3Key
+  ) {
+    await validateVideoFromS3(nextVideo.s3Key, nextVideo.mimeType);
+  }
+
+  /* ── Cleanup orphaned image keys ─────────────────────────────── */
   const removedKeys = getStorageKeys(existingMenu.images ?? []).filter(
     (key) => !getStorageKeys(nextImages).includes(key),
   );
+
+  /* ── Cleanup orphaned video key ──────────────────────────────── */
+  const oldVideoKey = existingMenu.video?.s3Key;
+  if (oldVideoKey && oldVideoKey !== nextVideo?.s3Key && !isHttpAssetUrl(oldVideoKey)) {
+    removedKeys.push(oldVideoKey);
+  }
+
   const failedKeys = await cleanupOrphanedStorageKeys(removedKeys, existingRestaurantId);
 
   return {
@@ -457,7 +524,7 @@ export const updateMenuService = async (
     ...(failedKeys.length
       ? {
           warning:
-            "Menu was updated, but one or more old images could not be removed from storage.",
+            "Menu was updated, but one or more old assets could not be removed from storage.",
         }
       : {}),
   };
@@ -477,8 +544,10 @@ export const deleteMenuService = async (req: Request, menuId: string) => {
   assertMenuWriteAccess(req, menu.restaurantId.toString(), [menu.branchId.toString()]);
 
   const imageKeys = getStorageKeys(menu.images ?? []);
+  const videoKey = menu.video?.s3Key?.trim();
+  const allAssetKeys = videoKey ? [...imageKeys, videoKey] : imageKeys;
   const failedKeys = await cleanupOrphanedStorageKeys(
-    imageKeys,
+    allAssetKeys,
     menu.restaurantId.toString(),
     menuId,
   );
@@ -516,7 +585,7 @@ export const createMenuUploadUrlService = async (
   await assertRestaurantBranchRelation(input.restaurantId, [input.branchId]);
   assertMenuWriteAccess(req, input.restaurantId, [input.branchId]);
 
-  const contentType = assertAllowedImageContentType(input.contentType);
+  const contentType = assertAllowedUploadContentType(input.contentType);
 
   const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9.\-_]/g, "-");
   const key = `restaurants/${input.restaurantId}/branches/${input.branchId}/menu/${Date.now()}-${sanitizedFileName}`;

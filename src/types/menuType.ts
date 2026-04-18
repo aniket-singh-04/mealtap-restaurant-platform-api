@@ -36,6 +36,16 @@ export interface MenuImage {
 }
 
 /**
+ * Video Interface (optional short video ≤ 15 s)
+ */
+export interface MenuVideo {
+  url?: string;
+  s3Key?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
+/**
  * Menu payload shared by create/update flows
  */
 export interface MenuType {
@@ -52,6 +62,8 @@ export interface MenuType {
   category: string;
 
   images: MenuImage[]; // ✅ multiple images
+
+  video?: MenuVideo | null;
 
   isVeg?: boolean;
   isSpicy?: boolean;

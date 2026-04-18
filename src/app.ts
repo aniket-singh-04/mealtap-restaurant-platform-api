@@ -8,7 +8,7 @@ import hpp from "hpp";
 import rateLimit from "express-rate-limit";
 import { RedisStore } from "rate-limit-redis";
 import { ENV } from "./config/env";
-import { redis, redisSendCommand } from "./config/redis";
+import { redisSendCommand } from "./config/redis";
 import { getAllowedCorsOrigins, getAppRuntime } from "./config/runtime";
 import { globalErrorHandler } from "./middlewares/error.middleware";
 import analyticsRoutes from "./routes/analytics.routes";

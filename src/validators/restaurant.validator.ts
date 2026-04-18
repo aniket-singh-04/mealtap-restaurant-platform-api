@@ -19,7 +19,6 @@ import {
   normalizeWhitespace,
 } from "../utils/security";
 
-const LINKED_ACCOUNT_NAME_MAX_LENGTH = 200;
 const CUSTOMER_FACING_BUSINESS_NAME_MAX_LENGTH = 255;
 const LINKED_ACCOUNT_ADDRESS_MAX_LENGTH = 100;
 const LINKED_ACCOUNT_CITY_MAX_LENGTH = 100;
@@ -295,7 +294,8 @@ const normalizeRestaurantPaymentConnectionBodyInput = (input: unknown) => {
   const normalizedRecord: Record<string, unknown> =
     nestedBusinessInfo && typeof nestedBusinessInfo === "object" && !Array.isArray(nestedBusinessInfo)
       ? (() => {
-          const { businessInfo: _businessInfo, ...rest } = record;
+          const rest = { ...record };
+          delete rest.businessInfo;
           const businessInfo = nestedBusinessInfo as Record<string, unknown>;
 
           return {

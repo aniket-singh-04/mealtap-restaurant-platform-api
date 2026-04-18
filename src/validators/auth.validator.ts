@@ -11,6 +11,7 @@ export const registerSchema = z.object({
       .trim()
       .min(2, "Name must be at least 2 characters")
       .refine(
+        // eslint-disable-next-line no-control-regex
         (v) => !/[\u0000-\u001F\u007F]/.test(v),
         "Name contains invalid characters",
       ),

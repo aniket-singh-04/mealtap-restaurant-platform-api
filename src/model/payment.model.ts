@@ -1,7 +1,6 @@
 import { Schema, model } from "mongoose";
 import {
   PaymentProvider,
-  PaymentPurpose,
   PaymentStatus,
 } from "../types/paymentTypes";
 

@@ -9,7 +9,6 @@ import {
   AdminActionType,
   type PaginatedAdminResponse,
 } from "../../types/admin.types";
-import { RefundStatus } from "../../types/orderTypes";
 import { PaymentStatus as PaymentAttemptStatus } from "../../types/paymentTypes";
 import { AppError } from "../../utils/AppError";
 import {

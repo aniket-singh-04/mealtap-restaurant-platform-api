@@ -1,5 +1,4 @@
 import type { Request, Response } from "express";
-import { PaymentAttemptModel } from "../model/paymentAttempt.model";
 import {
   PaymentFailureSource,
   PaymentPurpose,
@@ -7,7 +6,6 @@ import {
 import { asyncHandler } from "../utils/asyncHandler";
 import {
   capturePaymentAttemptService,
-  capturePaymentAttemptByProviderRefService,
   handleRazorpayWebhookEventService,
   initiatePaymentService,
   listPaymentsForOrderService,

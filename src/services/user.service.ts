@@ -5,7 +5,6 @@ import { BranchModel } from "../model/branch.model";
 import { EmailVerificationTokenModel } from "../model/emailVerificationToken.model";
 import { UserModel } from "../model/user.model";
 import type { IBranchOwner, IStaffId } from "../types/branchTypes";
-import { ENV } from "../config/env";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import {

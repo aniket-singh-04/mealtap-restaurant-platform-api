@@ -1,20 +1,20 @@
-import { Request, Response, NextFunction } from "express";
+import { Request, Response, NextFunction, RequestHandler } from "express";
 
 export const asyncHandler =
   <
-    P = any,
-    ResBody = any,
-    ReqBody = any,
-    ReqQuery = any,
+    P = import("express-serve-static-core").ParamsDictionary,
+    ResBody = unknown,
+    ReqBody = unknown,
+    ReqQuery = import("express-serve-static-core").Query,
   >(
     fn: (
       req: Request<P, ResBody, ReqBody, ReqQuery>,
       res: Response,
       next: NextFunction,
-    ) => Promise<any>,
-  ) =>
-  (req: Request, res: Response, next: NextFunction) => {
-    Promise.resolve(fn(req as any, res, next)).catch(next);
+    ) => Promise<unknown>,
+  ): RequestHandler<P, ResBody, ReqBody, ReqQuery> =>
+  (req, res, next) => {
+    Promise.resolve(fn(req as Request<P, ResBody, ReqBody, ReqQuery>, res, next)).catch(next);
   };
 
 

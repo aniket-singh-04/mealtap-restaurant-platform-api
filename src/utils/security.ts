@@ -10,6 +10,7 @@ export const normalizeEmail = (email: string) =>
   email.trim().toLowerCase();
 
 export const normalizeWhitespace = (value: string) =>
+  // eslint-disable-next-line no-control-regex
   value.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
 
 export const normalizeOptionalText = (value?: string | null) => {

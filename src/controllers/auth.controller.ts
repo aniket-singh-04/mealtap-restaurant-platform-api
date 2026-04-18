@@ -17,6 +17,18 @@ import {
 } from "../services/auth-core.service";
 import { asyncHandler } from "../utils/asyncHandler";
 import { AppError } from "../utils/AppError";
+import type { IUser } from "../types/userType";
+
+type LoginBody = {
+  email?: string;
+  password: string;
+  phone?: string;
+};
+
+type OtpBody = {
+  challengeId: string;
+  otp: string;
+};
 
 const refreshCookieOptions = {
   httpOnly: true,
@@ -30,7 +42,7 @@ const refreshCookieOptions = {
 ===================== */
 
 export const register = asyncHandler(async (req, res: Response) => {
-  const result = await registerService(req.body);
+  const result = await registerService(req.body as IUser);
 
   res.status(201).json({
     success: true,
@@ -40,7 +52,7 @@ export const register = asyncHandler(async (req, res: Response) => {
 });
 
 export const verifyRegisterOtp = asyncHandler(async (req, res: Response) => {
-  const { challengeId, otp } = req.body;
+  const { challengeId, otp } = req.body as OtpBody;
   const result = await verifyRegistrationOtpService(req, challengeId, otp);
 
   res.cookie("rid", result.refreshToken, {
@@ -63,7 +75,7 @@ export const verifyRegisterOtp = asyncHandler(async (req, res: Response) => {
 ===================== */
 
 export const login = asyncHandler(async (req, res: Response) => {
-  const { email, password, phone } = req.body;
+  const { email, password, phone } = req.body as LoginBody;
   const result = await loginService(email, password, phone);
 
   res.status(202).json({
@@ -74,7 +86,7 @@ export const login = asyncHandler(async (req, res: Response) => {
 });
 
 export const verifyLoginOtp = asyncHandler(async (req, res: Response) => {
-  const { challengeId, otp } = req.body;
+  const { challengeId, otp } = req.body as OtpBody;
   const result = await verifyLoginOtpService(req, challengeId, otp);
 
   res.cookie("rid", result.refreshToken, {
@@ -155,7 +167,7 @@ export const logout = asyncHandler(async (req, res: Response) => {
 
 // Create user 
 export const CreateNewUser = asyncHandler(async(req, res: Response) => {
-  const result = await createUserService(req, req.body);
+  const result = await createUserService(req, req.body as IUser);
    res.status(201).json({
     success: true,
     message: "Registration successful",

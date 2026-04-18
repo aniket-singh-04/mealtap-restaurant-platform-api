@@ -1,19 +1,14 @@
 import { Types } from "mongoose";
-import { BranchModel } from "../model/branch.model";
-import { OrderModel } from "../model/order.model";
-import { TableModel, TableStatus } from "../model/table.model";
+import { TableStatus } from "../model/table.model";
 import { enqueueBackgroundJob } from "../repositories/background-job.repository";
 import {
   findActiveOrderTable,
   findTableByIdForLifecycle,
 } from "../repositories/table-lifecycle.repository";
-import { OrderStatus } from "../types/orderTypes";
 import { BackgroundJobType, TableOccupancyStatus } from "../types/platformTypes";
 import { AppError } from "../utils/AppError";
 
 const TABLE_COOLDOWN_MS = 20 * 60 * 1000;
-
-const toBranchObjectId = (branchId: string) => new Types.ObjectId(branchId);
 
 export const occupyTableForOrderService = async (input: {
   tableId: string;

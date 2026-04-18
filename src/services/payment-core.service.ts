@@ -1,5 +1,5 @@
 import Razorpay from "razorpay";
-import mongoose, { type ClientSession } from "mongoose";
+import mongoose from "mongoose";
 import crypto, { randomUUID } from "crypto";
 import { Types } from "mongoose";
 import { ENV } from "../config/env";
@@ -567,7 +567,6 @@ export const capturePaymentAttemptService = async (input: {
   skipSignatureVerification?: boolean;
 }) => {
   const session = await mongoose.startSession();
-  let updatedOrder: any = null;
   let updatedAttempt: any = null;
 
   await session.withTransaction(async () => {
@@ -705,7 +704,6 @@ export const capturePaymentAttemptService = async (input: {
     order.stateVersion = (order.stateVersion ?? 1) + 1;
     await order.save({ session });
 
-    updatedOrder = order;
     updatedAttempt = attempt;
   });
 

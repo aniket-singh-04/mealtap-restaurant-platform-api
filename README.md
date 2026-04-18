@@ -53,7 +53,8 @@ You must define:
 - **`MONGO_URI`** – Your MongoDB connection string.
 - **`PORT`** – `3000` (or operational port).
 - **`JWT_SECRET`** – Secure cryptographic string defining your token encoding layer.
-- **`RAZORPAY_KEY` & `RAZORPAY_SECRET` & `RAZORPAY_WEBHOOK_SECRET`** – Sourced precisely from your Razorpay business dashboard.
+- **`RAZORPAY_KEY_ID` & `RAZORPAY_KEY_SECRET` & `RAZORPAY_WEBHOOK_SECRET`** – Sourced precisely from your Razorpay business dashboard. `RAZORPAY_SECRET` is still accepted as a legacy alias, but do not set both secret names to different values.
+- **`RAZORPAY_ROUTE_DEBUG`** – Optional. Set to `true` temporarily to print sanitized Razorpay Route request diagnostics in production logs.
 
 ## 🚀 API Start Scripts
 

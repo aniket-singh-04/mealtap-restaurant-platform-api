@@ -116,6 +116,8 @@ type ApiValidationDetails = {
   fieldErrors: ApiFieldError[];
   provider?: "RAZORPAY_ROUTE";
   code?: string;
+  providerStatus?: number;
+  providerRequestId?: string;
   providerError?: {
     code?: string;
     description?: string;
@@ -125,6 +127,22 @@ type ApiValidationDetails = {
     field?: string;
     metadata?: Record<string, unknown>;
   };
+};
+
+type RazorpayRouteRequestContext = {
+  requestId?: string;
+  restaurantId?: string;
+  operation?: string;
+  routeAccountId?: string;
+  stakeholderId?: string;
+  productConfigId?: string;
+};
+
+type RazorpayRouteErrorContext = RazorpayRouteRequestContext & {
+  method?: "GET" | "POST" | "PATCH";
+  path?: string;
+  durationMs?: number;
+  requestBodySummary?: Record<string, unknown>;
 };
 
 const createValidationDetails = (
@@ -373,8 +391,150 @@ const normalizeRestaurantPayload = (payload: Partial<IRestaurant>) => {
   return updateData;
 };
 
+const compactDebugObject = (value: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(value).filter(([, entryValue]) => entryValue !== undefined),
+  );
+
+const maskDebugIdentifier = (value?: string | null, prefixLength = 8, suffixLength = 4) => {
+  if (!value) {
+    return undefined;
+  }
+
+  if (value.length <= prefixLength + suffixLength) {
+    return `${value.slice(0, Math.min(4, value.length))}...`;
+  }
+
+  return `${value.slice(0, prefixLength)}...${value.slice(-suffixLength)}`;
+};
+
+const getRazorpayKeyMode = () => {
+  if (ENV.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
+    return "live";
+  }
+
+  if (ENV.RAZORPAY_KEY_ID.startsWith("rzp_test_")) {
+    return "test";
+  }
+
+  return ENV.RAZORPAY_KEY_ID ? "unknown" : "missing";
+};
+
+const getCredentialFingerprint = () => {
+  if (!ENV.RAZORPAY_KEY_ID || !ENV.RAZORPAY_SECRET) {
+    return undefined;
+  }
+
+  return crypto
+    .createHash("sha256")
+    .update(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_SECRET}`)
+    .digest("hex")
+    .slice(0, 12);
+};
+
+const getRazorpayRouteCredentialDebugInfo = () =>
+  compactDebugObject({
+    keyIdConfigured: Boolean(ENV.RAZORPAY_KEY_ID),
+    keyIdMode: getRazorpayKeyMode(),
+    keyIdPreview: maskDebugIdentifier(ENV.RAZORPAY_KEY_ID),
+    keyIdLength: ENV.RAZORPAY_KEY_ID.length,
+    secretConfigured: Boolean(ENV.RAZORPAY_SECRET),
+    secretLength: ENV.RAZORPAY_SECRET.length,
+    credentialFingerprint: getCredentialFingerprint(),
+  });
+
+const isRazorpayRouteDebugEnabled = () =>
+  ENV.RAZORPAY_ROUTE_DEBUG || ENV.NODE_ENV !== "production";
+
+const normalizeRouteLogContext = (context?: RazorpayRouteRequestContext) =>
+  compactDebugObject({
+    requestId: context?.requestId,
+    restaurantId: context?.restaurantId,
+    operation: context?.operation,
+    routeAccountId: maskDebugIdentifier(context?.routeAccountId),
+    stakeholderId: maskDebugIdentifier(context?.stakeholderId),
+    productConfigId: maskDebugIdentifier(context?.productConfigId),
+  });
+
+const logRazorpayRouteDebug = (
+  message: string,
+  metadata?: Record<string, unknown>,
+) => {
+  if (!isRazorpayRouteDebugEnabled()) {
+    return;
+  }
+
+  if (metadata) {
+    console.info(`[RazorpayRoute] ${message}`, metadata);
+    return;
+  }
+
+  console.info(`[RazorpayRoute] ${message}`);
+};
+
+const logRazorpayRouteError = (
+  message: string,
+  metadata?: Record<string, unknown>,
+) => {
+  if (metadata) {
+    console.error(`[RazorpayRoute] ${message}`, metadata);
+    return;
+  }
+
+  console.error(`[RazorpayRoute] ${message}`);
+};
+
+const asDebugRecord = (value: unknown) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+const summarizeRouteRequestBody = (body?: Record<string, unknown>) => {
+  if (!body) {
+    return undefined;
+  }
+
+  const profile = asDebugRecord(body.profile);
+  const addresses = asDebugRecord(profile?.addresses);
+  const kyc = asDebugRecord(body.kyc);
+
+  return compactDebugObject({
+    keys: Object.keys(body),
+    hasEmail: body.email !== undefined,
+    hasPhone: body.phone !== undefined,
+    hasLegalBusinessName: body.legal_business_name !== undefined,
+    hasProfile: Boolean(profile),
+    profileCategory:
+      typeof profile?.category === "string" ? profile.category : undefined,
+    profileSubcategory:
+      typeof profile?.subcategory === "string" ? profile.subcategory : undefined,
+    profileAddressTypes: addresses ? Object.keys(addresses) : undefined,
+    hasLegalInfo: body.legal_info !== undefined,
+    hasSettlements: body.settlements !== undefined,
+    hasKycPan: kyc?.pan !== undefined,
+    tncAccepted:
+      typeof body.tnc_accepted === "boolean" ? body.tnc_accepted : undefined,
+    productName: typeof body.product_name === "string" ? body.product_name : undefined,
+  });
+};
+
+const getRouteProviderRequestId = (response: Response) =>
+  response.headers.get("x-razorpay-request-id") ??
+  response.headers.get("x-request-id") ??
+  response.headers.get("request-id") ??
+  undefined;
+
+const isRouteProviderAuthFailure = (response: Response, message: string) =>
+  response.status === 401 ||
+  response.status === 403 ||
+  message.toLowerCase().includes("authentication failed");
+
 const assertRouteKeysConfigured = () => {
   if (!ENV.RAZORPAY_KEY_ID || !ENV.RAZORPAY_SECRET) {
+    logRazorpayRouteError("credentials missing", {
+      credentials: getRazorpayRouteCredentialDebugInfo(),
+    });
+
     throw new AppError(
       "Platform Razorpay credentials are missing. Add the platform Route-enabled keys to the environment first.",
       500,
@@ -409,7 +569,7 @@ const sanitizeRouteProviderError = (value: unknown) => {
 
 const mapRouteApiError = async (
   response: Response,
-  context?: { path?: string },
+  context?: RazorpayRouteErrorContext,
 ) => {
   let payload: any = null;
   try {
@@ -425,6 +585,12 @@ const mapRouteApiError = async (
     payload?.description ??
     payload?.message ??
     "Razorpay Route request failed.";
+  const providerRequestId = getRouteProviderRequestId(response);
+  const providerAuthFailure = isRouteProviderAuthFailure(response, message);
+  const clientMessage = providerAuthFailure
+    ? "Razorpay Route authentication failed. Verify the production Razorpay key id, key secret, and Route access."
+    : message;
+  const providerErrorDetails = sanitizeRouteProviderError(providerError);
 
   const mappedField = mapRouteErrorField(
     typeof providerError?.field === "string" ? providerError.field : undefined,
@@ -432,17 +598,37 @@ const mapRouteApiError = async (
   );
   const details = createValidationDetails(
     mappedField ? [{ field: mappedField, message }] : [],
-    mappedField ? [] : [message],
+    mappedField ? [] : [clientMessage],
     {
       provider: "RAZORPAY_ROUTE",
       code: typeof providerError?.code === "string" ? providerError.code : undefined,
-      providerError: sanitizeRouteProviderError(providerError),
+      providerStatus: response.status,
+      providerRequestId,
+      providerError: providerErrorDetails,
     },
   );
 
+  logRazorpayRouteError("request failed", {
+    ...normalizeRouteLogContext(context),
+    method: context?.method,
+    path: context?.path,
+    durationMs: context?.durationMs,
+    providerStatus: response.status,
+    providerStatusText: response.statusText,
+    providerRequestId,
+    providerAuthFailure,
+    providerError: providerErrorDetails,
+    requestBodySummary: context?.requestBodySummary,
+    credentials: getRazorpayRouteCredentialDebugInfo(),
+  });
+
   return new AppError(
-    message,
-    response.status >= 400 && response.status < 500 ? response.status : 502,
+    clientMessage,
+    providerAuthFailure
+      ? 502
+      : response.status >= 400 && response.status < 500
+        ? response.status
+        : 502,
     details,
   );
 };
@@ -451,30 +637,83 @@ const razorpayRouteRequest = async <T,>(
   method: "GET" | "POST" | "PATCH",
   path: string,
   body?: Record<string, unknown>,
+  context?: RazorpayRouteRequestContext,
 ) => {
   assertRouteKeysConfigured();
-  // console.log(body.profile)
+  const startedAt = Date.now();
+  const requestBodySummary = summarizeRouteRequestBody(body);
+  const routeContext = normalizeRouteLogContext(context);
 
-  const response = await fetch(`https://api.razorpay.com${path}`, {
+  logRazorpayRouteDebug("request started", {
+    ...routeContext,
     method,
-    headers: {
-      Authorization: buildRazorpayAuthHeader(),
-      "Content-Type": "application/json",
-    },
-    body: body ? JSON.stringify(body) : undefined,
+    path,
+    requestBodySummary,
+    credentials: getRazorpayRouteCredentialDebugInfo(),
+  });
+
+  let response: Response;
+  try {
+    response = await fetch(`https://api.razorpay.com${path}`, {
+      method,
+      headers: {
+        Authorization: buildRazorpayAuthHeader(),
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (error) {
+    const routeError = error as Error;
+    logRazorpayRouteError("network error", {
+      ...routeContext,
+      method,
+      path,
+      durationMs: Date.now() - startedAt,
+      errorName: routeError.name,
+      errorMessage: routeError.message,
+      credentials: getRazorpayRouteCredentialDebugInfo(),
+    });
+    throw error;
+  }
+
+  const durationMs = Date.now() - startedAt;
+
+  logRazorpayRouteDebug("response received", {
+    ...routeContext,
+    method,
+    path,
+    durationMs,
+    providerStatus: response.status,
+    providerStatusText: response.statusText,
+    providerRequestId: getRouteProviderRequestId(response),
   });
 
   if (!response.ok) {
-    throw await mapRouteApiError(response, { path });
+    throw await mapRouteApiError(response, {
+      ...context,
+      method,
+      path,
+      durationMs,
+      requestBodySummary,
+    });
   }
 
   return (await response.json()) as T;
 };
 
-const fetchRouteLinkedAccount = async (accountId: string) =>
+const fetchRouteLinkedAccount = async (
+  accountId: string,
+  context?: RazorpayRouteRequestContext,
+) =>
   razorpayRouteRequest<RazorpayRouteLinkedAccount>(
     "GET",
     `/v2/accounts/${accountId}`,
+    undefined,
+    {
+      ...context,
+      operation: context?.operation ?? "fetch_linked_account",
+      routeAccountId: accountId,
+    },
   );
 
 const normalizeCountry = (value?: string) => (value?.trim().toUpperCase() || "IN");
@@ -744,7 +983,10 @@ const resolvePlanningLinkedAccountProfileSnapshot = async (restaurant: any) => {
   }
 
   try {
-    const account = await fetchRouteLinkedAccount(routeAccountId);
+    const account = await fetchRouteLinkedAccount(routeAccountId, {
+      restaurantId: restaurant._id?.toString(),
+      operation: "fetch_linked_account_for_preview",
+    });
     return {
       snapshot: buildLinkedAccountProfileSnapshotFromAccount(account),
       source: "fetched" as const,
@@ -775,6 +1017,7 @@ const isRouteDuplicateEmailError = (error: unknown): error is AppError =>
 const tryRecoverExistingLinkedAccountFromDuplicateEmail = async (input: {
   restaurant: any;
   error: AppError;
+  context?: RazorpayRouteRequestContext;
 }) => {
   const recoveredAccountId = extractLinkedAccountIdFromDuplicateEmailMessage(
     input.error.message,
@@ -785,7 +1028,10 @@ const tryRecoverExistingLinkedAccountFromDuplicateEmail = async (input: {
   }
 
   try {
-    const existingAccount = await fetchRouteLinkedAccount(recoveredAccountId);
+    const existingAccount = await fetchRouteLinkedAccount(recoveredAccountId, {
+      ...input.context,
+      operation: "recover_duplicate_linked_account",
+    });
     const normalizedRestaurantEmail = normalizeEmail(input.restaurant.supportEmail ?? "");
     const normalizedAccountEmail = existingAccount.email
       ? normalizeEmail(existingAccount.email)
@@ -1406,7 +1652,9 @@ const buildUpdateLinkedAccountProfilePayload = (
     },
   };
 
-  console.log("Update Linked Account Profile Payload:", requestPayload);
+  logRazorpayRouteDebug("update linked account profile payload built", {
+    requestBodySummary: summarizeRouteRequestBody({ profile: requestPayload }),
+  });
 
   return requestPayload;
 };
@@ -1462,8 +1710,15 @@ const buildStakeholderPayload = (
 const createLinkedAccountForRestaurant = async (
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
+  context?: RazorpayRouteRequestContext,
 ) => {
   const legalInfo = buildLinkedAccountLegalInfo(payload);
+  const requestContext = {
+    ...context,
+    restaurantId: context?.restaurantId ?? restaurant._id?.toString(),
+    operation: "create_linked_account",
+  };
+
   try {
     const account = await razorpayRouteRequest<{ id: string }>("POST", "/v2/accounts", {
       type: "route",
@@ -1477,7 +1732,7 @@ const createLinkedAccountForRestaurant = async (
       ...(payload.stakeholder.name ? { contact_name: payload.stakeholder.name } : {}),
       profile: buildLinkedAccountProfilePayload(payload),
       ...(legalInfo ? { legal_info: legalInfo } : {}),
-    });
+    }, requestContext);
 
     return account.id;
   } catch (error) {
@@ -1485,6 +1740,7 @@ const createLinkedAccountForRestaurant = async (
       const recoveredAccountId = await tryRecoverExistingLinkedAccountFromDuplicateEmail({
         restaurant,
         error,
+        context: requestContext,
       });
 
       if (recoveredAccountId) {
@@ -1500,6 +1756,7 @@ const updateLinkedAccountForRestaurant = async (
   accountId: string,
   restaurant: any,
   payload: RestaurantPaymentConnectionOnboardingPayload,
+  context?: RazorpayRouteRequestContext,
 ) => {
   const legalInfo = buildLinkedAccountLegalInfo(payload);
 
@@ -1512,17 +1769,28 @@ const updateLinkedAccountForRestaurant = async (
     ...(payload.stakeholder.name ? { contact_name: payload.stakeholder.name } : {}),
     profile: buildUpdateLinkedAccountProfilePayload(payload),
     ...(legalInfo ? { legal_info: legalInfo } : {}),
+  }, {
+    ...context,
+    restaurantId: context?.restaurantId ?? restaurant._id?.toString(),
+    operation: "update_linked_account",
+    routeAccountId: accountId,
   });
 };
 
 const createStakeholderForRestaurant = async (
   accountId: string,
   payload: RestaurantPaymentConnectionOnboardingPayload,
+  context?: RazorpayRouteRequestContext,
 ) => {
   const stakeholder = await razorpayRouteRequest<{ id: string }>(
     "POST",
     `/v2/accounts/${accountId}/stakeholders`,
     buildStakeholderPayload(payload),
+    {
+      ...context,
+      operation: "create_stakeholder",
+      routeAccountId: accountId,
+    },
   );
 
   return stakeholder.id;
@@ -1532,14 +1800,24 @@ const updateStakeholderForRestaurant = async (
   accountId: string,
   stakeholderId: string,
   payload: RestaurantPaymentConnectionOnboardingPayload,
+  context?: RazorpayRouteRequestContext,
 ) =>
   razorpayRouteRequest(
     "PATCH",
     `/v2/accounts/${accountId}/stakeholders/${stakeholderId}`,
     buildStakeholderPayload(payload),
+    {
+      ...context,
+      operation: "update_stakeholder",
+      routeAccountId: accountId,
+      stakeholderId,
+    },
   );
 
-const requestRouteProductConfig = async (accountId: string) =>
+const requestRouteProductConfig = async (
+  accountId: string,
+  context?: RazorpayRouteRequestContext,
+) =>
   razorpayRouteRequest<RazorpayRouteProductConfig>(
     "POST",
     `/v2/accounts/${accountId}/products`,
@@ -1547,12 +1825,18 @@ const requestRouteProductConfig = async (accountId: string) =>
       product_name: "route",
       tnc_accepted: true,
     },
+    {
+      ...context,
+      operation: "request_product_config",
+      routeAccountId: accountId,
+    },
   );
 
 const updateRouteProductConfig = async (
   accountId: string,
   productConfigId: string,
   payload: RestaurantPaymentConnectionOnboardingPayload,
+  context?: RazorpayRouteRequestContext,
 ) =>
   razorpayRouteRequest<RazorpayRouteProductConfig>(
     "PATCH",
@@ -1565,15 +1849,29 @@ const updateRouteProductConfig = async (
       },
       tnc_accepted: payload.acceptTerms,
     },
+    {
+      ...context,
+      operation: "update_product_config",
+      routeAccountId: accountId,
+      productConfigId,
+    },
   );
 
 const fetchRouteProductConfig = async (
   accountId: string,
   productConfigId: string,
+  context?: RazorpayRouteRequestContext,
 ) =>
   razorpayRouteRequest<RazorpayRouteProductConfig>(
     "GET",
     `/v2/accounts/${accountId}/products/${productConfigId}`,
+    undefined,
+    {
+      ...context,
+      operation: context?.operation ?? "fetch_product_config",
+      routeAccountId: accountId,
+      productConfigId,
+    },
   );
 
 const extractOnboardingPayload = (
@@ -1631,32 +1929,55 @@ const persistResolvedPaymentConnectionState = async (input: {
 const upsertRestaurantPaymentConnectionDraft = async (input: {
   restaurant: any;
   payload: RestaurantPaymentConnectionOnboardingPayload;
+  context?: RazorpayRouteRequestContext;
 }) => {
+  const routeContext = {
+    ...input.context,
+    restaurantId: input.context?.restaurantId ?? input.restaurant._id?.toString(),
+  };
   let routeAccountId = input.restaurant.paymentConnection?.routeAccountId;
   if (!routeAccountId) {
-    routeAccountId = await createLinkedAccountForRestaurant(input.restaurant, input.payload);
+    routeAccountId = await createLinkedAccountForRestaurant(
+      input.restaurant,
+      input.payload,
+      routeContext,
+    );
     await persistPaymentConnectionDraft(input.restaurant, {
       routeAccountId,
     });
   } else {
-    await updateLinkedAccountForRestaurant(routeAccountId, input.restaurant, input.payload);
+    await updateLinkedAccountForRestaurant(
+      routeAccountId,
+      input.restaurant,
+      input.payload,
+      routeContext,
+    );
   }
 
   let stakeholderId = input.restaurant.paymentConnection?.stakeholderId;
   if (!stakeholderId) {
-    stakeholderId = await createStakeholderForRestaurant(routeAccountId, input.payload);
+    stakeholderId = await createStakeholderForRestaurant(
+      routeAccountId,
+      input.payload,
+      routeContext,
+    );
     await persistPaymentConnectionDraft(input.restaurant, {
       routeAccountId,
       stakeholderId,
     });
   } else {
-    await updateStakeholderForRestaurant(routeAccountId, stakeholderId, input.payload);
+    await updateStakeholderForRestaurant(
+      routeAccountId,
+      stakeholderId,
+      input.payload,
+      routeContext,
+    );
   }
 
   let productConfigId = input.restaurant.paymentConnection?.productConfigId;
   const requestedProductConfig = productConfigId
-    ? await fetchRouteProductConfig(routeAccountId, productConfigId)
-    : await requestRouteProductConfig(routeAccountId);
+    ? await fetchRouteProductConfig(routeAccountId, productConfigId, routeContext)
+    : await requestRouteProductConfig(routeAccountId, routeContext);
 
   productConfigId = requestedProductConfig.id ?? productConfigId;
 
@@ -1674,6 +1995,7 @@ const upsertRestaurantPaymentConnectionDraft = async (input: {
     routeAccountId,
     productConfigId,
     input.payload,
+    routeContext,
   );
 
   return persistResolvedPaymentConnectionState({
@@ -1691,7 +2013,12 @@ const reinitiateRestaurantPaymentConnectionDraft = async (input: {
   restaurant: any;
   payload: RestaurantPaymentConnectionOnboardingPayload;
   reinitiateReason?: string;
+  context?: RazorpayRouteRequestContext;
 }) => {
+  const routeContext = {
+    ...input.context,
+    restaurantId: input.context?.restaurantId ?? input.restaurant._id?.toString(),
+  };
   const previousConnection =
     input.restaurant.paymentConnection?.routeAccountId ||
     input.restaurant.paymentConnection?.stakeholderId ||
@@ -1709,16 +2036,21 @@ const reinitiateRestaurantPaymentConnectionDraft = async (input: {
   const routeAccountId = await createLinkedAccountForRestaurant(
     input.restaurant,
     input.payload,
+    routeContext,
   );
   await persistPaymentConnectionDraft(input.restaurant, {
     routeAccountId,
   });
-  const stakeholderId = await createStakeholderForRestaurant(routeAccountId, input.payload);
+  const stakeholderId = await createStakeholderForRestaurant(
+    routeAccountId,
+    input.payload,
+    routeContext,
+  );
   await persistPaymentConnectionDraft(input.restaurant, {
     routeAccountId,
     stakeholderId,
   });
-  const requestedProductConfig = await requestRouteProductConfig(routeAccountId);
+  const requestedProductConfig = await requestRouteProductConfig(routeAccountId, routeContext);
   const productConfigId = requestedProductConfig.id;
 
   if (!productConfigId) {
@@ -1735,6 +2067,7 @@ const reinitiateRestaurantPaymentConnectionDraft = async (input: {
     routeAccountId,
     productConfigId,
     input.payload,
+    routeContext,
   );
   const previousConnections = getPaymentConnectionPreviousConnections(input.restaurant);
 
@@ -1869,6 +2202,11 @@ export const getRestaurantPaymentConnectionService = async (
       const productConfig = await fetchRouteProductConfig(
         restaurant.paymentConnection.routeAccountId,
         restaurant.paymentConnection.productConfigId,
+        {
+          requestId: req.requestId,
+          restaurantId,
+          operation: "sync_payment_connection_on_get",
+        },
       );
 
       const restaurantDoc = await RestaurantModel.findById(restaurantObjectId);
@@ -1921,6 +2259,10 @@ export const startRestaurantPaymentConnectionService = async (
 
   try {
     const restaurant = lock.restaurant;
+    const routeContext: RazorpayRouteRequestContext = {
+      requestId: req.requestId,
+      restaurantId,
+    };
     const onboardingPayload = extractOnboardingPayload(payload);
     assertRestaurantPaymentConnectionPrerequisites(restaurant);
 
@@ -1931,6 +2273,17 @@ export const startRestaurantPaymentConnectionService = async (
     );
     const currentLinkedAccountProfileSnapshot =
       buildRestaurantLinkedAccountProfileSnapshot(restaurant);
+
+    logRazorpayRouteDebug("onboard plan resolved", {
+      ...normalizeRouteLogContext({
+        ...routeContext,
+        routeAccountId: restaurant.paymentConnection?.routeAccountId,
+      }),
+      mode: plan.mode,
+      forceReinitiate: payload.forceReinitiate === true,
+      hasConfirmationToken: Boolean(payload.confirmationToken),
+      credentials: getRazorpayRouteCredentialDebugInfo(),
+    });
 
     if (payload.confirmationToken) {
       verifyPaymentConnectionConfirmationToken({
@@ -1958,12 +2311,14 @@ export const startRestaurantPaymentConnectionService = async (
           restaurant,
           payload: onboardingPayload,
           reinitiateReason: payload.reinitiateReason,
+          context: routeContext,
         });
       }
 
       return await upsertRestaurantPaymentConnectionDraft({
         restaurant,
         payload: onboardingPayload,
+        context: routeContext,
       });
     } catch (error) {
       if (
@@ -2021,6 +2376,11 @@ export const completeRestaurantPaymentConnectionService = async (
   const productConfig = await fetchRouteProductConfig(
     restaurant.paymentConnection.routeAccountId,
     restaurant.paymentConnection.productConfigId,
+    {
+      requestId: req.requestId,
+      restaurantId,
+      operation: "complete_payment_connection_sync",
+    },
   );
 
   syncRestaurantPaymentConnectionState(restaurant, productConfig);

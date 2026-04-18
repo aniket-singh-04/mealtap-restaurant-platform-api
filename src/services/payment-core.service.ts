@@ -197,6 +197,11 @@ const syncRestaurantPaymentConnectionFromRouteProduct = (
   });
 };
 
+type WebhookProcessingStatus = "PROCESSING" | "PROCESSED" | "FAILED";
+
+const normalizeWebhookError = (error: unknown) =>
+  error instanceof Error ? error.message.slice(0, 1000) : "Webhook processing failed";
+
 const recordWebhookEvent = async (input: {
   provider: string;
   eventId: string;
@@ -204,24 +209,83 @@ const recordWebhookEvent = async (input: {
   entityId?: string;
   rawBody: string;
 }) => {
+  const now = new Date();
+  const payloadHash = buildPayloadHash(input.rawBody);
+
   try {
     await WebhookEventModel.create({
       provider: input.provider,
       eventId: input.eventId,
       event: input.event,
       entityId: input.entityId,
-      payloadHash: buildPayloadHash(input.rawBody),
-      processedAt: new Date(),
+      payloadHash,
+      status: "PROCESSING",
+      processingStartedAt: now,
     });
     return true;
   } catch (error) {
     const duplicateError = error as { code?: number };
     if (duplicateError.code === 11000) {
+      const existing = await WebhookEventModel.findOne({ eventId: input.eventId });
+      const status = (existing as any)?.status as WebhookProcessingStatus | undefined;
+
+      if (existing && status === "FAILED") {
+        const retry = await WebhookEventModel.updateOne(
+          { _id: existing._id, status: "FAILED" },
+          {
+            $set: {
+              provider: input.provider,
+              event: input.event,
+              entityId: input.entityId,
+              payloadHash,
+              status: "PROCESSING",
+              processingStartedAt: now,
+            },
+            $unset: {
+              processedAt: "",
+              failedAt: "",
+              lastError: "",
+            },
+          },
+        );
+
+        return retry.matchedCount > 0;
+      }
+
       return false;
     }
 
     throw error;
   }
+};
+
+const markWebhookEventProcessed = async (eventId: string) => {
+  await WebhookEventModel.updateOne(
+    { eventId },
+    {
+      $set: {
+        status: "PROCESSED",
+        processedAt: new Date(),
+      },
+      $unset: {
+        failedAt: "",
+        lastError: "",
+      },
+    },
+  );
+};
+
+const markWebhookEventFailed = async (eventId: string, error: unknown) => {
+  await WebhookEventModel.updateOne(
+    { eventId },
+    {
+      $set: {
+        status: "FAILED",
+        failedAt: new Date(),
+        lastError: normalizeWebhookError(error),
+      },
+    },
+  );
 };
 
 const syncOrderRefundState = syncOrderRefundStateShared;
@@ -657,11 +721,26 @@ export const capturePaymentAttemptByProviderRefService = async (input: {
   amount?: number;
   providerPayload?: Record<string, unknown>;
 }) => {
-  const attempt = await PaymentAttemptModel.findOne({
-    ...(input.providerRefId ? { providerRefId: input.providerRefId } : {}),
-    ...(input.providerOrderId ? { providerOrderId: input.providerOrderId } : {}),
-    ...(input.providerPaymentId ? { providerPaymentId: input.providerPaymentId } : {}),
-  });
+  let attempt = input.providerPaymentId
+    ? await PaymentAttemptModel.findOne({ providerPaymentId: input.providerPaymentId })
+    : null;
+
+  if (!attempt) {
+    const referenceFilters = [
+      ...(input.providerOrderId ? [{ providerOrderId: input.providerOrderId }] : []),
+      ...(input.providerRefId ? [{ providerRefId: input.providerRefId }] : []),
+    ];
+
+    if (referenceFilters.length === 0) {
+      if (input.providerPaymentId) {
+        throw new AppError("Payment attempt not found", 404);
+      }
+
+      throw new AppError("Provider payment reference is required", 400);
+    }
+
+    attempt = await PaymentAttemptModel.findOne({ $or: referenceFilters });
+  }
 
   if (!attempt) {
     throw new AppError("Payment attempt not found", 404);
@@ -678,15 +757,30 @@ export const capturePaymentAttemptByProviderRefService = async (input: {
 };
 
 export const markPaymentFailedService = async (input: {
+  actor?: Express.AuthUser;
   paymentAttemptId: string;
   code?: string;
   message?: string;
   retryable?: boolean;
   failureSource?: PaymentFailureSource;
+  system?: boolean;
 }) => {
   const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
   if (!attempt) {
     throw new AppError("Payment attempt not found", 404);
+  }
+
+  const order = await OrderModel.findById(attempt.orderId);
+  if (!order) {
+    throw new AppError("Order not found", 404);
+  }
+
+  if (!input.system) {
+    assertOrderPaymentAccess(input.actor, order);
+  }
+
+  if ([PaymentStatus.CAPTURED, PaymentStatus.REFUNDED].includes(attempt.status)) {
+    return attempt;
   }
 
   attempt.status = input.retryable ? PaymentStatus.RETRYABLE_FAILED : PaymentStatus.FAILED;
@@ -702,7 +796,34 @@ export const markPaymentFailedService = async (input: {
 export const createOrGetRefundRecordService = createOrGetRefundRecordDomainService;
 export const processRefundByIdService = processRefundByIdDomainService;
 export const queueRefundsForCancelledOrderService = queueRefundsForCancelledOrderDomainService;
-export const refundPaymentService = refundPaymentDomainService;
+export const refundPaymentService = async (input: {
+  actor?: Express.AuthUser;
+  paymentAttemptId: string;
+  actorType: "admin" | "customer" | "staff" | "system";
+  actorId?: Types.ObjectId;
+  idempotencyKey: string;
+  reason?: string;
+}) => {
+  const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
+  if (!attempt) {
+    throw new AppError("Payment attempt not found", 404);
+  }
+
+  const order = await OrderModel.findById(attempt.orderId);
+  if (!order) {
+    throw new AppError("Order not found", 404);
+  }
+
+  assertOrderPaymentAccess(input.actor, order);
+
+  return refundPaymentDomainService({
+    paymentAttemptId: input.paymentAttemptId,
+    actorType: input.actorType,
+    actorId: input.actorId,
+    idempotencyKey: input.idempotencyKey,
+    reason: input.reason,
+  });
+};
 export const retryPendingRefundsService = retryPendingRefundsDomainService;
 
 export const listPaymentsForOrderService = async (
@@ -779,93 +900,100 @@ export const handleRazorpayWebhookEventService = async (input: {
     return { duplicate: true };
   }
 
-  if (event === "payment.captured" && paymentEntity) {
-    await capturePaymentAttemptByProviderRefService({
-      providerOrderId: paymentEntity.order_id,
-      providerPaymentId: paymentEntity.id,
-      amount: paymentEntity.amount,
-      providerPayload: paymentEntity,
-    });
-  }
-
-  if (event === "payment.failed" && paymentEntity) {
-    const matchingAttempt = await PaymentAttemptModel.findOne({
-      providerOrderId: paymentEntity.order_id,
-    });
-
-    if (matchingAttempt?._id) {
-      await markPaymentFailedService({
-        paymentAttemptId: matchingAttempt._id.toString(),
-        code: paymentEntity.error_code,
-        message: paymentEntity.error_description,
-        retryable: true,
-        failureSource: PaymentFailureSource.WEBHOOK,
+  try {
+    if (event === "payment.captured" && paymentEntity) {
+      await capturePaymentAttemptByProviderRefService({
+        providerOrderId: paymentEntity.order_id,
+        providerPaymentId: paymentEntity.id,
+        amount: paymentEntity.amount,
+        providerPayload: paymentEntity,
       });
     }
-  }
 
-  if ((event === "refund.processed" || event === "refund.created") && refundEntity) {
-    const refund = await RefundModel.findOne({
-      providerRefundId: refundEntity.id,
-    });
+    if (event === "payment.failed" && paymentEntity) {
+      const matchingAttempt = await PaymentAttemptModel.findOne({
+        providerOrderId: paymentEntity.order_id,
+      });
 
-    if (refund) {
-      refund.status = event === "refund.processed" ? RefundStatus.REFUNDED : RefundStatus.PROCESSING;
-      refund.providerPayload = refundEntity;
-      if (event === "refund.processed") {
-        refund.processedAt = new Date();
+      if (matchingAttempt?._id) {
+        await markPaymentFailedService({
+          paymentAttemptId: matchingAttempt._id.toString(),
+          code: paymentEntity.error_code,
+          message: paymentEntity.error_description,
+          retryable: true,
+          failureSource: PaymentFailureSource.WEBHOOK,
+          system: true,
+        });
       }
-      await refund.save();
-      await syncOrderRefundState(refund.orderId);
     }
-  }
 
-  if (event === "refund.failed" && refundEntity) {
-    const refund = await RefundModel.findOne({
-      providerRefundId: refundEntity.id,
-    });
+    if ((event === "refund.processed" || event === "refund.created") && refundEntity) {
+      const refund = await RefundModel.findOne({
+        providerRefundId: refundEntity.id,
+      });
 
-    if (refund) {
-      refund.status = RefundStatus.FAILED;
-      refund.providerPayload = refundEntity;
-      refund.lastErrorMessage = refundEntity?.error_description ?? "Refund failed";
-      refund.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
-      await refund.save();
-      await syncOrderRefundState(refund.orderId);
+      if (refund) {
+        refund.status = event === "refund.processed" ? RefundStatus.REFUNDED : RefundStatus.PROCESSING;
+        refund.providerPayload = refundEntity;
+        if (event === "refund.processed") {
+          refund.processedAt = new Date();
+        }
+        await refund.save();
+        await syncOrderRefundState(refund.orderId);
+      }
     }
-  }
 
-  if (ROUTE_PRODUCT_WEBHOOK_EVENTS.has(event) && routeProductEntity) {
-    const productConfigId =
-      typeof routeProductEntity.id === "string" ? routeProductEntity.id : undefined;
-    const routeAccountId =
-      typeof routeProductEntity.account_id === "string"
-        ? routeProductEntity.account_id
-        : undefined;
+    if (event === "refund.failed" && refundEntity) {
+      const refund = await RefundModel.findOne({
+        providerRefundId: refundEntity.id,
+      });
 
-    const restaurant =
-      (productConfigId
-        ? await RestaurantModel.findOne({
-            "paymentConnection.productConfigId": productConfigId,
-          })
-        : null) ??
-      (routeAccountId
-        ? await RestaurantModel.findOne({
-            "paymentConnection.routeAccountId": routeAccountId,
-          })
-        : null);
-
-    if (restaurant) {
-      syncRestaurantPaymentConnectionFromRouteProduct(
-        restaurant,
-        routeProductEntity,
-        event,
-      );
-      await restaurant.save();
+      if (refund) {
+        refund.status = RefundStatus.FAILED;
+        refund.providerPayload = refundEntity;
+        refund.lastErrorMessage = refundEntity?.error_description ?? "Refund failed";
+        refund.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
+        await refund.save();
+        await syncOrderRefundState(refund.orderId);
+      }
     }
-  }
 
-  return { duplicate: false };
+    if (ROUTE_PRODUCT_WEBHOOK_EVENTS.has(event) && routeProductEntity) {
+      const productConfigId =
+        typeof routeProductEntity.id === "string" ? routeProductEntity.id : undefined;
+      const routeAccountId =
+        typeof routeProductEntity.account_id === "string"
+          ? routeProductEntity.account_id
+          : undefined;
+
+      const restaurant =
+        (productConfigId
+          ? await RestaurantModel.findOne({
+              "paymentConnection.productConfigId": productConfigId,
+            })
+          : null) ??
+        (routeAccountId
+          ? await RestaurantModel.findOne({
+              "paymentConnection.routeAccountId": routeAccountId,
+            })
+          : null);
+
+      if (restaurant) {
+        syncRestaurantPaymentConnectionFromRouteProduct(
+          restaurant,
+          routeProductEntity,
+          event,
+        );
+        await restaurant.save();
+      }
+    }
+
+    await markWebhookEventProcessed(eventId);
+    return { duplicate: false };
+  } catch (error) {
+    await markWebhookEventFailed(eventId, error);
+    throw error;
+  }
 };
 
 /**
@@ -920,4 +1048,3 @@ export const releaseTransferHoldForOrderService = async (orderId: string) => {
     }
   }
 };
-

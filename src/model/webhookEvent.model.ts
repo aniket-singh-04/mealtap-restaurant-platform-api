@@ -26,9 +26,23 @@ const WebhookEventSchema = new Schema(
       type: String,
       index: true,
     },
+    status: {
+      type: String,
+      enum: ["PROCESSING", "PROCESSED", "FAILED"],
+      default: "PROCESSED",
+      index: true,
+    },
+    processingStartedAt: {
+      type: Date,
+    },
     processedAt: {
       type: Date,
-      default: Date.now,
+    },
+    failedAt: {
+      type: Date,
+    },
+    lastError: {
+      type: String,
     },
   },
   {

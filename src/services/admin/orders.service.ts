@@ -28,6 +28,9 @@ const buildOrderFilter = (query: {
   status?: string;
   paymentStatus?: string;
   restaurantId?: string;
+  orderType?: string;
+  orderSource?: string;
+  paymentMode?: string;
 }) => {
   const filter: Record<string, unknown> = {};
 
@@ -37,6 +40,18 @@ const buildOrderFilter = (query: {
 
   if (query.paymentStatus?.trim()) {
     filter.paymentStatus = query.paymentStatus.trim();
+  }
+
+  if (query.orderType?.trim()) {
+    filter.orderType = query.orderType.trim();
+  }
+
+  if (query.orderSource?.trim()) {
+    filter.orderSource = query.orderSource.trim();
+  }
+
+  if (query.paymentMode?.trim()) {
+    filter["paymentSnapshot.mode"] = query.paymentMode.trim();
   }
 
   if (query.restaurantId?.trim()) {
@@ -80,6 +95,9 @@ export const listAdminOrdersService = async (query: {
   status?: string;
   paymentStatus?: string;
   restaurantId?: string;
+  orderType?: string;
+  orderSource?: string;
+  paymentMode?: string;
 }): Promise<PaginatedAdminResponse<ReturnType<typeof serializeAdminOrder>>> => {
   const { page, limit, skip } = parsePagination(query);
   const filter = buildOrderFilter(query);

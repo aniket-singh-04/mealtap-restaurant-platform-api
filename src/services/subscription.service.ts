@@ -198,6 +198,67 @@ const assertSubscriptionAccess = (actor: Express.AuthUser | undefined) => {
 const buildWebhookKey = (rawBody: string) =>
   crypto.createHash("sha256").update(rawBody).digest("hex");
 
+type WebhookProcessingStatus = "PROCESSING" | "PROCESSED" | "FAILED";
+
+const normalizeWebhookError = (error: unknown) =>
+  error instanceof Error ? error.message.slice(0, 1000) : "Webhook processing failed";
+
+const mapProviderError = (error: unknown, fallbackMessage: string) => {
+  const providerError = error as {
+    statusCode?: number;
+    error?: { description?: string };
+    description?: string;
+    message?: string;
+  };
+
+  const message =
+    providerError?.error?.description ??
+    providerError?.description ??
+    providerError?.message ??
+    fallbackMessage;
+
+  const statusCode =
+    providerError?.statusCode && providerError.statusCode >= 400 && providerError.statusCode < 500
+      ? providerError.statusCode
+      : 502;
+
+  return new AppError(message, statusCode);
+};
+
+const toProviderDate = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value > 0
+    ? new Date(value * 1000)
+    : undefined;
+
+const resolveProviderBillingPeriod = (
+  billingCycle: SubscriptionBillingCycle,
+  providerSubscription?: any,
+) => {
+  const startDate =
+    toProviderDate(providerSubscription?.current_start) ??
+    toProviderDate(providerSubscription?.start_at) ??
+    new Date();
+  const providerPeriodEnd = toProviderDate(providerSubscription?.current_end);
+  const expiryDate =
+    providerPeriodEnd && providerPeriodEnd.getTime() > startDate.getTime()
+      ? providerPeriodEnd
+      : new Date(startDate.getTime() + periodToMs[billingCycle]);
+
+  return { startDate, expiryDate };
+};
+
+const fetchProviderSubscription = async (subscriptionId: string) => {
+  if (!razorpay) {
+    return null;
+  }
+
+  try {
+    return await (razorpay as any).subscriptions.fetch(subscriptionId);
+  } catch (error) {
+    throw mapProviderError(error, "Unable to verify subscription with payment provider");
+  }
+};
+
 const ensureNoAccessibleSubscription = async (restaurantId: Types.ObjectId) => {
   const currentSubscription = await RestaurantSubscriptionModel.findOne({
     restaurantId,
@@ -296,23 +357,82 @@ const sendRenewalReminder = async (subscription: any) => {
 };
 
 const recordWebhook = async (eventId: string, event: string, entityId: string | undefined, rawBody: string) => {
+  const now = new Date();
+  const payloadHash = buildWebhookKey(rawBody);
+
   try {
     await WebhookEventModel.create({
       provider: "RAZORPAY_SUBSCRIPTION",
       eventId,
       event,
       entityId,
-      payloadHash: buildWebhookKey(rawBody),
-      processedAt: new Date(),
+      payloadHash,
+      status: "PROCESSING",
+      processingStartedAt: now,
     });
     return true;
   } catch (error) {
     const duplicateError = error as { code?: number };
     if (duplicateError.code === 11000) {
+      const existing = await WebhookEventModel.findOne({ eventId });
+      const status = (existing as any)?.status as WebhookProcessingStatus | undefined;
+
+      if (existing && status === "FAILED") {
+        const retry = await WebhookEventModel.updateOne(
+          { _id: existing._id, status: "FAILED" },
+          {
+            $set: {
+              provider: "RAZORPAY_SUBSCRIPTION",
+              event,
+              entityId,
+              payloadHash,
+              status: "PROCESSING",
+              processingStartedAt: now,
+            },
+            $unset: {
+              processedAt: "",
+              failedAt: "",
+              lastError: "",
+            },
+          },
+        );
+
+        return retry.matchedCount > 0;
+      }
+
       return false;
     }
     throw error;
   }
+};
+
+const markWebhookProcessed = async (eventId: string) => {
+  await WebhookEventModel.updateOne(
+    { eventId },
+    {
+      $set: {
+        status: "PROCESSED",
+        processedAt: new Date(),
+      },
+      $unset: {
+        failedAt: "",
+        lastError: "",
+      },
+    },
+  );
+};
+
+const markWebhookFailed = async (eventId: string, error: unknown) => {
+  await WebhookEventModel.updateOne(
+    { eventId },
+    {
+      $set: {
+        status: "FAILED",
+        failedAt: new Date(),
+        lastError: normalizeWebhookError(error),
+      },
+    },
+  );
 };
 
 const ensureProviderPlanId = async (plan: any) => {
@@ -483,10 +603,32 @@ export const verifyRestaurantSubscriptionService = async (input: {
   signature: string;
 }) => {
   const scope = assertSubscriptionAccess(input.actor);
+
+  if (
+    !Types.ObjectId.isValid(input.recordId) ||
+    !input.subscriptionId ||
+    !input.paymentId ||
+    !input.signature
+  ) {
+    throw new AppError("Subscription verification details are required", 400);
+  }
+
   const subscription = await RestaurantSubscriptionModel.findById(input.recordId);
 
   if (!subscription || subscription.restaurantId.toString() !== scope.restaurantId.toString()) {
     throw new AppError("Subscription not found", 404);
+  }
+
+  if (!subscription.subscriptionId) {
+    throw new AppError("Subscription checkout is missing provider details. Please start a new checkout.", 409);
+  }
+
+  if (subscription.subscriptionId !== input.subscriptionId) {
+    throw new AppError("Subscription verification does not match this checkout", 409);
+  }
+
+  if (subscription.razorpayPaymentId && subscription.razorpayPaymentId !== input.paymentId) {
+    throw new AppError("This subscription was verified with another payment", 409);
   }
 
   const isValidSignature = verifyRazorpaySubscriptionSignature({
@@ -499,12 +641,35 @@ export const verifyRestaurantSubscriptionService = async (input: {
     throw new AppError("Invalid subscription signature", 401);
   }
 
-  const cycleMs = periodToMs[subscription.planSnapshot.billingCycle];
-  const startDate = new Date();
-  const expiryDate = new Date(startDate.getTime() + cycleMs);
+  if (
+    subscription.paymentStatus === SubscriptionPaymentStatus.CAPTURED ||
+    subscription.status === SubscriptionStatus.ACTIVE
+  ) {
+    if (subscription.razorpayPaymentId === input.paymentId) {
+      return serializeSubscription(subscription);
+    }
+
+    throw new AppError("This subscription has already been verified", 409);
+  }
+
+  if (
+    subscription.status !== SubscriptionStatus.PENDING &&
+    subscription.status !== SubscriptionStatus.FAILED
+  ) {
+    throw new AppError("This subscription cannot be verified in its current state", 409);
+  }
+
+  const providerSubscription = await fetchProviderSubscription(input.subscriptionId);
+  if (providerSubscription?.id && providerSubscription.id !== input.subscriptionId) {
+    throw new AppError("Subscription provider details do not match this checkout", 409);
+  }
+
+  const { startDate, expiryDate } = resolveProviderBillingPeriod(
+    subscription.planSnapshot.billingCycle,
+    providerSubscription,
+  );
 
   subscription.kind = SubscriptionKind.PAID;
-  subscription.subscriptionId = input.subscriptionId;
   subscription.razorpayPaymentId = input.paymentId;
   subscription.razorpaySignature = input.signature;
   subscription.status = SubscriptionStatus.ACTIVE;
@@ -517,6 +682,12 @@ export const verifyRestaurantSubscriptionService = async (input: {
   subscription.graceStartsAt = undefined;
   subscription.graceEndsAt = undefined;
   subscription.accessStatus = SubscriptionAccessStatus.ACTIVE;
+  if (providerSubscription) {
+    subscription.providerPayload = {
+      ...(subscription.providerPayload ?? {}),
+      verification: providerSubscription,
+    };
+  }
   await subscription.save();
 
   return serializeSubscription(subscription);
@@ -637,56 +808,70 @@ export const handleSubscriptionWebhookService = async (input: {
   const eventId = input.eventId ?? `${event}:${subscriptionId ?? buildWebhookKey(input.rawBody)}`;
   const shouldProcess = await recordWebhook(eventId, event, subscriptionId, input.rawBody);
 
-  if (!shouldProcess || !subscriptionId) {
-    return { duplicate: !shouldProcess };
+  if (!shouldProcess) {
+    return { duplicate: true };
   }
 
-  const subscription = await RestaurantSubscriptionModel.findOne({ subscriptionId });
-  if (!subscription) {
-    return { duplicate: false };
-  }
-
-  if (event === "subscription.activated" || event === "subscription.charged" || event === "subscription.authenticated") {
-    const cycleMs = periodToMs[subscription.planSnapshot.billingCycle];
-    const startDate = new Date();
-    subscription.kind = SubscriptionKind.PAID;
-    subscription.status = SubscriptionStatus.ACTIVE;
-    subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
-    subscription.startDate = subscription.startDate ?? startDate;
-    subscription.currentPeriodStart = startDate;
-    subscription.currentPeriodEnd = new Date(startDate.getTime() + cycleMs);
-    subscription.expiryDate = subscription.currentPeriodEnd;
-    subscription.activatedAt = subscription.activatedAt ?? new Date();
-    subscription.graceStartsAt = undefined;
-    subscription.graceEndsAt = undefined;
-    subscription.accessStatus = SubscriptionAccessStatus.ACTIVE;
-  }
-
-  if (event === "subscription.cancelled") {
-    subscription.status = SubscriptionStatus.CANCELLED;
-    subscription.cancelledAt = new Date();
-  }
-
-  if (event === "subscription.completed") {
-    subscription.status = SubscriptionStatus.EXPIRED;
-  }
-
-  if (event === "payment.failed") {
-    subscription.paymentStatus = SubscriptionPaymentStatus.FAILED;
-    if (subscription.status === SubscriptionStatus.PENDING) {
-      subscription.status = SubscriptionStatus.FAILED;
+  try {
+    if (!subscriptionId) {
+      await markWebhookProcessed(eventId);
+      return { duplicate: false };
     }
+
+    const subscription = await RestaurantSubscriptionModel.findOne({ subscriptionId });
+    if (!subscription) {
+      await markWebhookProcessed(eventId);
+      return { duplicate: false };
+    }
+
+    if (event === "subscription.activated" || event === "subscription.charged" || event === "subscription.authenticated") {
+      const { startDate, expiryDate } = resolveProviderBillingPeriod(
+        subscription.planSnapshot.billingCycle,
+        subscriptionEntity,
+      );
+      subscription.kind = SubscriptionKind.PAID;
+      subscription.status = SubscriptionStatus.ACTIVE;
+      subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
+      subscription.startDate = subscription.startDate ?? startDate;
+      subscription.currentPeriodStart = startDate;
+      subscription.currentPeriodEnd = expiryDate;
+      subscription.expiryDate = subscription.currentPeriodEnd;
+      subscription.activatedAt = subscription.activatedAt ?? new Date();
+      subscription.graceStartsAt = undefined;
+      subscription.graceEndsAt = undefined;
+      subscription.accessStatus = SubscriptionAccessStatus.ACTIVE;
+    }
+
+    if (event === "subscription.cancelled") {
+      subscription.status = SubscriptionStatus.CANCELLED;
+      subscription.cancelledAt = new Date();
+    }
+
+    if (event === "subscription.completed") {
+      subscription.status = SubscriptionStatus.EXPIRED;
+    }
+
+    if (event === "payment.failed") {
+      subscription.paymentStatus = SubscriptionPaymentStatus.FAILED;
+      if (subscription.status === SubscriptionStatus.PENDING) {
+        subscription.status = SubscriptionStatus.FAILED;
+      }
+    }
+
+    syncSubscriptionState(subscription);
+
+    subscription.providerPayload = {
+      ...(subscription.providerPayload ?? {}),
+      webhook: input.payload,
+    };
+    await subscription.save();
+    await markWebhookProcessed(eventId);
+
+    return { duplicate: false };
+  } catch (error) {
+    await markWebhookFailed(eventId, error);
+    throw error;
   }
-
-  syncSubscriptionState(subscription);
-
-  subscription.providerPayload = {
-    ...(subscription.providerPayload ?? {}),
-    webhook: input.payload,
-  };
-  await subscription.save();
-
-  return { duplicate: false };
 };
 
 export const processSubscriptionLifecycleJobsService = async () => {

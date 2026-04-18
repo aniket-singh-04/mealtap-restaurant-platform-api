@@ -71,11 +71,12 @@ export const failPayment = asyncHandler(
     const retryable = typeof req.body?.retryable === "boolean" ? req.body.retryable : undefined;
     const failureSource =
       typeof req.body?.failureSource === "string" &&
-      ["CUSTOMER", "BANK", "GATEWAY", "INTERNAL"].includes(req.body.failureSource)
+      Object.values(PaymentFailureSource).includes(req.body.failureSource as PaymentFailureSource)
         ? (req.body.failureSource as PaymentFailureSource)
         : undefined;
 
     const payment = await markPaymentFailedService({
+      actor: req.user,
       paymentAttemptId: req.params.paymentId,
       code,
       message,
@@ -117,6 +118,7 @@ export const refundPayment = asyncHandler(
       typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 500) : undefined;
 
     const payment = await refundPaymentService({
+      actor: req.user,
       paymentAttemptId: req.params.paymentId,
       actorType,
       actorId: req.user?._id,
@@ -168,4 +170,3 @@ export const razorpayWebhook = asyncHandler(
     return res.status(200).json({ success: true });
   },
 );
-

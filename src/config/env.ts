@@ -98,6 +98,10 @@ export const ENV = {
   RAZORPAY_SECRET,
   RAZORPAY_KEY_SECRET: RAZORPAY_SECRET,
   RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET ?? "",
+  RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET:
+    process.env.RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET ??
+    process.env.RAZORPAY_WEBHOOK_SECRET ??
+    "",
   RAZORPAY_ROUTE_DEBUG: getBooleanEnv("RAZORPAY_ROUTE_DEBUG"),
   SMTP_HOST: process.env.SMTP_HOST ?? "",
   SMTP_PORT: getNumberEnv("SMTP_PORT", 587),
@@ -115,6 +119,12 @@ export const ENV = {
 if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_WEBHOOK_SECRET) {
   console.warn(
     "RAZORPAY_WEBHOOK_SECRET is not set. Razorpay webhook signature verification is effectively disabled.",
+  );
+}
+
+if (ENV.NODE_ENV === "production" && !ENV.RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET) {
+  console.warn(
+    "RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET is not set. Razorpay subscription webhooks will be rejected.",
   );
 }
 

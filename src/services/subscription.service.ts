@@ -1,5 +1,5 @@
 import Razorpay from "razorpay";
-import crypto, { randomUUID } from "crypto";
+import crypto from "crypto";
 import mongoose, { Types } from "mongoose";
 import { ENV } from "../config/env";
 import { RestaurantModel } from "../model/restaurant.model";
@@ -88,6 +88,97 @@ const periodToMs = {
 const GRACE_MS = ENV.SUBSCRIPTION_GRACE_DAYS * 24 * 60 * 60 * 1000;
 const TRIAL_MS = ENV.SUBSCRIPTION_TRIAL_DAYS * 24 * 60 * 60 * 1000;
 const REMINDER_MS = ENV.SUBSCRIPTION_REMINDER_HOURS * 60 * 60 * 1000;
+const ACTIVE_PAID_PLAN_CHANGE_SCHEDULE = "cycle_end";
+
+type SubscriptionInitiateAction =
+  | "CHECKOUT_REQUIRED"
+  | "UPDATED_IN_PLACE"
+  | "UNCHANGED";
+
+type PlanSnapshot = {
+  code: string;
+  planGroup: string;
+  name: string;
+  billingCycle: SubscriptionBillingCycle;
+  amountMinor: number;
+  currency: string;
+  description?: string;
+};
+
+type ScheduledPlanChange = {
+  planId?: string;
+  providerPlanId?: string;
+  planSnapshot?: PlanSnapshot;
+  scheduleChangeAt?: "now" | "cycle_end";
+  effectiveAt?: Date | string | null;
+  requestedAt?: Date | string;
+  status?: string;
+  providerSubscription?: Record<string, unknown>;
+};
+
+const buildPlanSnapshot = (plan: any): PlanSnapshot => ({
+  code: plan.code,
+  planGroup: plan.planGroup,
+  name: plan.name,
+  billingCycle: plan.billingCycle,
+  amountMinor: plan.amountMinor,
+  currency: plan.currency,
+  description: plan.description,
+});
+
+const toSubscriptionObject = (subscription: any) =>
+  typeof subscription?.toObject === "function" ? subscription.toObject() : subscription;
+
+const getProviderPayloadObject = (providerPayload: unknown) =>
+  providerPayload &&
+  typeof providerPayload === "object" &&
+  !Array.isArray(providerPayload)
+    ? { ...(providerPayload as Record<string, unknown>) }
+    : {};
+
+const getScheduledPlanChange = (subscription: any): ScheduledPlanChange | null => {
+  const providerPayload = getProviderPayloadObject(subscription?.providerPayload);
+  const scheduledUpdate = providerPayload.scheduledUpdate;
+
+  if (
+    !scheduledUpdate ||
+    typeof scheduledUpdate !== "object" ||
+    Array.isArray(scheduledUpdate)
+  ) {
+    return null;
+  }
+
+  const scheduled = scheduledUpdate as ScheduledPlanChange;
+  if (!scheduled.planSnapshot || typeof scheduled.planSnapshot !== "object") {
+    return null;
+  }
+
+  return scheduled;
+};
+
+const serializeScheduledPlanChange = (subscription: any) => {
+  const scheduled = getScheduledPlanChange(subscription);
+  if (!scheduled?.planSnapshot) {
+    return null;
+  }
+
+  return {
+    planId: scheduled.planId ?? null,
+    providerPlanId: scheduled.providerPlanId ?? null,
+    planSnapshot: scheduled.planSnapshot,
+    scheduleChangeAt: scheduled.scheduleChangeAt ?? ACTIVE_PAID_PLAN_CHANGE_SCHEDULE,
+    effectiveAt: scheduled.effectiveAt ?? null,
+    requestedAt: scheduled.requestedAt ?? null,
+    status: scheduled.status ?? "SCHEDULED",
+  };
+};
+
+const isSamePlanSnapshot = (snapshot: PlanSnapshot | undefined, plan: any) =>
+  Boolean(
+    snapshot &&
+      snapshot.code === plan.code &&
+      snapshot.billingCycle === plan.billingCycle,
+  );
 
 const serializePlan = (plan: any) => ({
   ...plan,
@@ -96,8 +187,8 @@ const serializePlan = (plan: any) => ({
 
 const getEffectiveExpiryDate = (subscription: any) =>
   subscription.expiryDate ??
-  subscription.trialEndsAt ??
   subscription.currentPeriodEnd ??
+  subscription.trialEndsAt ??
   subscription.startDate ??
   null;
 
@@ -171,14 +262,21 @@ const syncSubscriptionState = (subscription: any, now = new Date()) => {
   return subscription;
 };
 
-const serializeSubscription = (subscription: any) => ({
-  ...subscription,
-  id: subscription._id?.toString?.() ?? subscription.id,
-  restaurantId: subscription.restaurantId?.toString?.() ?? subscription.restaurantId,
-  ownerUserId: subscription.ownerUserId?.toString?.() ?? subscription.ownerUserId,
-  planId: subscription.planId?.toString?.() ?? subscription.planId,
-  accessStatus: computeSubscriptionAccessStatus(subscription),
-});
+const serializeSubscription = (subscription: any) => {
+  const rawSubscription = toSubscriptionObject(subscription);
+
+  return {
+    ...rawSubscription,
+    id: rawSubscription._id?.toString?.() ?? rawSubscription.id,
+    restaurantId:
+      rawSubscription.restaurantId?.toString?.() ?? rawSubscription.restaurantId,
+    ownerUserId:
+      rawSubscription.ownerUserId?.toString?.() ?? rawSubscription.ownerUserId,
+    planId: rawSubscription.planId?.toString?.() ?? rawSubscription.planId,
+    accessStatus: computeSubscriptionAccessStatus(rawSubscription),
+    scheduledChange: serializeScheduledPlanChange(rawSubscription),
+  };
+};
 
 const assertSubscriptionAccess = (actor: Express.AuthUser | undefined) => {
   if (!actor?._id) {
@@ -259,7 +357,23 @@ const fetchProviderSubscription = async (subscriptionId: string) => {
   }
 };
 
-const ensureNoAccessibleSubscription = async (restaurantId: Types.ObjectId) => {
+const requireRazorpaySubscriptionProvider = () => {
+  if (!razorpay || !ENV.RAZORPAY_KEY_ID || !ENV.RAZORPAY_SECRET) {
+    throw new AppError(
+      "Razorpay subscription billing is not configured. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET before accepting paid subscriptions.",
+      503,
+    );
+  }
+
+  return razorpay as any;
+};
+
+/**
+ * Only blocks if the most recent subscription is strictly ACTIVE.
+ * GRACE / EXPIRED / BLOCKED are allowed — the restaurant can renew or purchase.
+ * Used by trial-start to prevent a second trial while one is live.
+ */
+const ensureNoStrictlyActiveSubscription = async (restaurantId: Types.ObjectId) => {
   const currentSubscription = await RestaurantSubscriptionModel.findOne({
     restaurantId,
   }).sort({ createdAt: -1 });
@@ -271,9 +385,7 @@ const ensureNoAccessibleSubscription = async (restaurantId: Types.ObjectId) => {
   syncSubscriptionState(currentSubscription);
 
   if (
-    [SubscriptionAccessStatus.ACTIVE, SubscriptionAccessStatus.GRACE].includes(
-      currentSubscription.accessStatus ?? SubscriptionAccessStatus.BLOCKED,
-    )
+    currentSubscription.accessStatus === SubscriptionAccessStatus.ACTIVE
   ) {
     throw new AppError(
       "A trial or paid subscription is already active for this restaurant",
@@ -283,6 +395,69 @@ const ensureNoAccessibleSubscription = async (restaurantId: Types.ObjectId) => {
 
   if (currentSubscription.isModified()) {
     await currentSubscription.save();
+  }
+};
+
+/**
+ * When a restaurant starts a new paid subscription, expire any previous
+ * subscriptions that are in GRACE / EXPIRED state so the new one becomes
+ * the "current" record. Also cleans up abandoned PENDING checkouts.
+ */
+const expireSupersededSubscriptions = async (
+  restaurantId: Types.ObjectId,
+  session?: mongoose.ClientSession,
+  options: {
+    excludeSubscriptionId?: Types.ObjectId | string;
+    includeActive?: boolean;
+    includeGrace?: boolean;
+  } = {},
+) => {
+  const now = new Date();
+  const includeGrace = options.includeGrace ?? true;
+  const excludedId = options.excludeSubscriptionId?.toString();
+  const excludeFilter = excludedId ? { _id: { $ne: new Types.ObjectId(excludedId) } } : {};
+
+  // Mark stale PENDING records (abandoned checkouts) as FAILED
+  await RestaurantSubscriptionModel.updateMany(
+    {
+      restaurantId,
+      status: SubscriptionStatus.PENDING,
+      ...excludeFilter,
+    },
+    {
+      $set: {
+        status: SubscriptionStatus.FAILED,
+        accessStatus: SubscriptionAccessStatus.BLOCKED,
+      },
+    },
+    session ? { session } : {},
+  );
+
+  // Expire any subscription still in GRACE so the new one cleanly supersedes it
+  const graceSubscriptions = await RestaurantSubscriptionModel.find({
+    restaurantId,
+    status: { $in: [SubscriptionStatus.ACTIVE, SubscriptionStatus.EXPIRED] },
+    ...excludeFilter,
+  }).session(session ?? null);
+
+  for (const sub of graceSubscriptions) {
+    syncSubscriptionState(sub, now);
+    if (
+      options.includeActive ||
+      (includeGrace &&
+        (sub.accessStatus === SubscriptionAccessStatus.GRACE ||
+          sub.accessStatus === SubscriptionAccessStatus.BLOCKED))
+    ) {
+      sub.status = SubscriptionStatus.EXPIRED;
+      sub.accessStatus = SubscriptionAccessStatus.BLOCKED;
+      sub.expiryDate = now;
+      sub.currentPeriodEnd = now;
+      sub.graceStartsAt = now;
+      sub.graceEndsAt = now;
+      await sub.save(session ? { session } : {});
+    } else if (sub.isModified()) {
+      await sub.save(session ? { session } : {});
+    }
   }
 };
 
@@ -315,7 +490,7 @@ const sendRenewalReminder = async (subscription: any) => {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(expiryDate));
-  const subscriptionUrl = getEmailAppUrl("/subscriptions");
+  const subscriptionUrl = getEmailAppUrl("/admin/subscriptions");
 
   await sendMail({
     to: owner.email,
@@ -440,26 +615,26 @@ const ensureProviderPlanId = async (plan: any) => {
     return plan.razorpayPlanId;
   }
 
-  if (!razorpay) {
-    plan.razorpayPlanId = `sim_plan_${plan.code}`;
+  const provider = requireRazorpaySubscriptionProvider();
+
+  try {
+    const providerPlan = await provider.plans.create({
+      period: plan.billingCycle === SubscriptionBillingCycle.MONTHLY ? "monthly" : "yearly",
+      interval: 1,
+      item: {
+        name: `${plan.name} ${plan.billingCycle}`,
+        amount: plan.amountMinor,
+        currency: plan.currency,
+        description: plan.description,
+      },
+    });
+
+    plan.razorpayPlanId = providerPlan.id;
     await plan.save();
     return plan.razorpayPlanId;
+  } catch (error) {
+    throw mapProviderError(error, "Failed to create subscription plan with payment provider");
   }
-
-  const providerPlan = await (razorpay as any).plans.create({
-    period: plan.billingCycle === SubscriptionBillingCycle.MONTHLY ? "monthly" : "yearly",
-    interval: 1,
-    item: {
-      name: `${plan.name} ${plan.billingCycle}`,
-      amount: plan.amountMinor,
-      currency: plan.currency,
-      description: plan.description,
-    },
-  });
-
-  plan.razorpayPlanId = providerPlan.id;
-  await plan.save();
-  return plan.razorpayPlanId;
 };
 
 export const ensureSubscriptionPlansSeededService = async () => {
@@ -491,7 +666,22 @@ export const startRestaurantTrialSubscriptionService = async (
     throw new AppError("The free trial has already been used for this restaurant", 409);
   }
 
-  await ensureNoAccessibleSubscription(scope.restaurantId);
+  await ensureNoStrictlyActiveSubscription(scope.restaurantId);
+
+  // Seed or find the trial plan so we store a valid planId reference
+  const trialSnapshot = buildTrialSnapshot();
+  const trialPlan = await SubscriptionPlanModel.findOneAndUpdate(
+    { code: trialSnapshot.code },
+    {
+      $setOnInsert: {
+        ...trialSnapshot,
+        features: [],
+        sortOrder: 0,
+        isActive: false, // hidden from pricing UI
+      },
+    },
+    { upsert: true, new: true },
+  );
 
   const startDate = new Date();
   const expiryDate = new Date(startDate.getTime() + TRIAL_MS);
@@ -499,7 +689,7 @@ export const startRestaurantTrialSubscriptionService = async (
   const subscription = await RestaurantSubscriptionModel.create({
     restaurantId: scope.restaurantId,
     ownerUserId: scope.ownerUserId,
-    planId: new Types.ObjectId(),
+    planId: trialPlan._id,
     kind: SubscriptionKind.TRIAL,
     status: SubscriptionStatus.ACTIVE,
     paymentStatus: SubscriptionPaymentStatus.PENDING,
@@ -515,10 +705,131 @@ export const startRestaurantTrialSubscriptionService = async (
       simulated: true,
       trial: true,
     },
-    planSnapshot: buildTrialSnapshot(),
+    planSnapshot: trialSnapshot,
   });
 
   return serializeSubscription(subscription);
+};
+
+const findCurrentRestaurantSubscriptionDocument = async (
+  restaurantId: Types.ObjectId,
+) => {
+  const subscription =
+    (await RestaurantSubscriptionModel.findOne({
+      restaurantId,
+      status: SubscriptionStatus.ACTIVE,
+    }).sort({ createdAt: -1 })) ??
+    (await RestaurantSubscriptionModel.findOne({
+      restaurantId,
+      status: { $nin: [SubscriptionStatus.FAILED] },
+    }).sort({ createdAt: -1 })) ??
+    (await RestaurantSubscriptionModel.findOne({
+      restaurantId,
+    }).sort({ createdAt: -1 }));
+
+  if (!subscription) {
+    return null;
+  }
+
+  syncSubscriptionState(subscription);
+  if (subscription.isModified()) {
+    await subscription.save();
+  }
+
+  return subscription;
+};
+
+const buildInitiateResponse = (input: {
+  action: SubscriptionInitiateAction;
+  subscription: any;
+  checkout?: {
+    keyId?: string;
+    subscriptionId: string;
+    name?: string;
+    description?: string;
+  };
+  message?: string;
+}) => ({
+  action: input.action,
+  message: input.message,
+  subscription: serializeSubscription(input.subscription),
+  ...(input.checkout ? { checkout: input.checkout } : {}),
+});
+
+const getScheduledUpdatePlanSnapshot = (subscription: any) =>
+  getScheduledPlanChange(subscription)?.planSnapshot;
+
+const hasScheduledPlanChangeForPlan = (subscription: any, plan: any) =>
+  isSamePlanSnapshot(getScheduledUpdatePlanSnapshot(subscription), plan);
+
+const handleActivePaidPlanInitiation = async (input: {
+  currentSubscription: any;
+  plan: any;
+  providerPlanId: string;
+}) => {
+  const { currentSubscription, plan, providerPlanId } = input;
+
+  if (isSamePlanSnapshot(currentSubscription.planSnapshot, plan)) {
+    return buildInitiateResponse({
+      action: "UNCHANGED",
+      subscription: currentSubscription,
+      message: "This plan is already active for this restaurant.",
+    });
+  }
+
+  if (hasScheduledPlanChangeForPlan(currentSubscription, plan)) {
+    return buildInitiateResponse({
+      action: "UNCHANGED",
+      subscription: currentSubscription,
+      message: "This plan change is already scheduled for the next billing cycle.",
+    });
+  }
+
+  if (!currentSubscription.subscriptionId) {
+    throw new AppError(
+      "The active paid subscription is missing its Razorpay subscription reference. Please contact support before changing plans.",
+      409,
+    );
+  }
+
+  const provider = requireRazorpaySubscriptionProvider();
+
+  let providerSubscription: Record<string, unknown>;
+  try {
+    providerSubscription = await provider.subscriptions.update(
+      currentSubscription.subscriptionId,
+      {
+        plan_id: providerPlanId,
+        schedule_change_at: ACTIVE_PAID_PLAN_CHANGE_SCHEDULE,
+        customer_notify: 1,
+      },
+    );
+  } catch (error) {
+    throw mapProviderError(error, "Failed to update subscription plan with payment provider");
+  }
+
+  const providerPayload = getProviderPayloadObject(currentSubscription.providerPayload);
+  providerPayload.scheduledUpdate = {
+    planId: plan._id.toString(),
+    providerPlanId,
+    planSnapshot: buildPlanSnapshot(plan),
+    scheduleChangeAt: ACTIVE_PAID_PLAN_CHANGE_SCHEDULE,
+    effectiveAt:
+      toProviderDate((providerSubscription as any).change_scheduled_at) ??
+      currentSubscription.currentPeriodEnd ??
+      null,
+    requestedAt: new Date(),
+    status: "SCHEDULED",
+    providerSubscription,
+  } satisfies ScheduledPlanChange;
+  currentSubscription.providerPayload = providerPayload;
+  await currentSubscription.save();
+
+  return buildInitiateResponse({
+    action: "UPDATED_IN_PLACE",
+    subscription: currentSubscription,
+    message: "Plan change scheduled for the next billing cycle.",
+  });
 };
 
 export const initiateRestaurantSubscriptionService = async (
@@ -533,26 +844,48 @@ export const initiateRestaurantSubscriptionService = async (
     throw new AppError("Subscription plan not found", 404);
   }
 
-  await ensureNoAccessibleSubscription(scope.restaurantId);
+  const currentSubscription = await findCurrentRestaurantSubscriptionDocument(scope.restaurantId);
+  const currentAccessStatus = currentSubscription?.accessStatus ?? SubscriptionAccessStatus.BLOCKED;
 
+  const provider = requireRazorpaySubscriptionProvider();
   const providerPlanId = await ensureProviderPlanId(plan);
-  const providerSubscription = razorpay
-    ? await (razorpay as any).subscriptions.create({
-        plan_id: providerPlanId,
-        total_count: plan.billingCycle === SubscriptionBillingCycle.MONTHLY ? 120 : 10,
-        customer_notify: 1,
-        notes: {
-          restaurantId: scope.restaurantId.toString(),
-          ownerUserId: scope.ownerUserId.toString(),
-          planCode: plan.code,
-        },
-      })
-    : { id: `sim_sub_${randomUUID()}` };
+
+  if (
+    currentSubscription?.kind === SubscriptionKind.PAID &&
+    currentAccessStatus === SubscriptionAccessStatus.ACTIVE
+  ) {
+    return handleActivePaidPlanInitiation({
+      currentSubscription,
+      plan,
+      providerPlanId,
+    });
+  }
+
+  let providerSubscription: { id: string };
+  try {
+    providerSubscription = await provider.subscriptions.create({
+      plan_id: providerPlanId,
+      total_count: plan.billingCycle === SubscriptionBillingCycle.MONTHLY ? 120 : 10,
+      customer_notify: 1,
+      notes: {
+        restaurantId: scope.restaurantId.toString(),
+        ownerUserId: scope.ownerUserId.toString(),
+        planCode: plan.code,
+      },
+    });
+  } catch (error) {
+    throw mapProviderError(error, "Failed to initiate subscription with payment provider");
+  }
 
   const session = await mongoose.startSession();
   let subscription: any = null;
 
   await session.withTransaction(async () => {
+    // Clear abandoned checkouts; existing access is superseded only after payment succeeds.
+    await expireSupersededSubscriptions(scope.restaurantId, session, {
+      includeGrace: false,
+    });
+
     const createdRecords = await RestaurantSubscriptionModel.create(
       [
         {
@@ -565,15 +898,7 @@ export const initiateRestaurantSubscriptionService = async (
           paymentStatus: SubscriptionPaymentStatus.PENDING,
           accessStatus: SubscriptionAccessStatus.PENDING,
           providerPayload: providerSubscription,
-          planSnapshot: {
-            code: plan.code,
-            planGroup: plan.planGroup,
-            name: plan.name,
-            billingCycle: plan.billingCycle,
-            amountMinor: plan.amountMinor,
-            currency: plan.currency,
-            description: plan.description,
-          },
+          planSnapshot: buildPlanSnapshot(plan),
         },
       ],
       { session },
@@ -584,15 +909,16 @@ export const initiateRestaurantSubscriptionService = async (
 
   session.endSession();
 
-  return {
-    subscription: serializeSubscription(subscription),
+  return buildInitiateResponse({
+    action: "CHECKOUT_REQUIRED",
+    subscription,
     checkout: {
       keyId: ENV.RAZORPAY_KEY_ID,
       subscriptionId: providerSubscription.id,
       name: plan.name,
       description: plan.description,
     },
-  };
+  });
 };
 
 export const verifyRestaurantSubscriptionService = async (input: {
@@ -689,6 +1015,10 @@ export const verifyRestaurantSubscriptionService = async (input: {
     };
   }
   await subscription.save();
+  await expireSupersededSubscriptions(scope.restaurantId, undefined, {
+    excludeSubscriptionId: subscription._id,
+    includeActive: true,
+  });
 
   return serializeSubscription(subscription);
 };
@@ -715,17 +1045,10 @@ export const getRestaurantSubscriptionAccessSnapshotService = async (
   const normalizedRestaurantId =
     typeof restaurantId === "string" ? new Types.ObjectId(restaurantId) : restaurantId;
 
-  const subscription = await RestaurantSubscriptionModel.findOne({
-    restaurantId: normalizedRestaurantId,
-  }).sort({ createdAt: -1 });
+  const subscription = await findCurrentRestaurantSubscriptionDocument(normalizedRestaurantId);
 
   if (!subscription) {
     return null;
-  }
-
-  syncSubscriptionState(subscription);
-  if (subscription.isModified()) {
-    await subscription.save();
   }
 
   return serializeSubscription(subscription);
@@ -782,6 +1105,85 @@ export const getRestaurantBillingStatusService = async (
   };
 };
 
+const syncProviderBillingFields = (
+  subscription: any,
+  providerSubscription: any,
+) => {
+  if (!providerSubscription) {
+    return;
+  }
+
+  const { startDate, expiryDate } = resolveProviderBillingPeriod(
+    subscription.planSnapshot.billingCycle,
+    providerSubscription,
+  );
+  subscription.startDate = subscription.startDate ?? startDate;
+  subscription.currentPeriodStart = startDate;
+  subscription.currentPeriodEnd = expiryDate;
+  subscription.expiryDate = expiryDate;
+};
+
+const applyScheduledPlanChangeIfReady = async (
+  subscription: any,
+  providerSubscription: any,
+) => {
+  const scheduled = getScheduledPlanChange(subscription);
+  if (!scheduled?.providerPlanId || !providerSubscription?.plan_id) {
+    return false;
+  }
+
+  const providerHasAppliedScheduledPlan =
+    providerSubscription.plan_id === scheduled.providerPlanId &&
+    providerSubscription.has_scheduled_changes !== true;
+
+  if (!providerHasAppliedScheduledPlan || !scheduled.planSnapshot) {
+    const providerPayload = getProviderPayloadObject(subscription.providerPayload);
+    providerPayload.scheduledUpdate = {
+      ...scheduled,
+      effectiveAt:
+        toProviderDate(providerSubscription?.change_scheduled_at) ??
+        scheduled.effectiveAt ??
+        subscription.currentPeriodEnd ??
+        null,
+      providerSubscription,
+    };
+    subscription.providerPayload = providerPayload;
+    return false;
+  }
+
+  if (scheduled.planId && Types.ObjectId.isValid(scheduled.planId)) {
+    subscription.planId = new Types.ObjectId(scheduled.planId);
+  }
+  subscription.planSnapshot = scheduled.planSnapshot;
+
+  const providerPayload = getProviderPayloadObject(subscription.providerPayload);
+  delete providerPayload.scheduledUpdate;
+  providerPayload.lastAppliedScheduledUpdate = {
+    ...scheduled,
+    appliedAt: new Date(),
+    providerSubscription,
+  };
+  subscription.providerPayload = providerPayload;
+  return true;
+};
+
+const setProviderPayloadEventSnapshot = (
+  subscription: any,
+  payload: any,
+  subscriptionEntity: any,
+  paymentEntity: any,
+) => {
+  const providerPayload = getProviderPayloadObject(subscription.providerPayload);
+  providerPayload.webhook = payload;
+  if (subscriptionEntity) {
+    providerPayload.lastProviderSubscription = subscriptionEntity;
+  }
+  if (paymentEntity) {
+    providerPayload.lastPayment = paymentEntity;
+  }
+  subscription.providerPayload = providerPayload;
+};
+
 export const handleSubscriptionWebhookService = async (input: {
   rawBody: string;
   signature?: string;
@@ -796,6 +1198,7 @@ export const handleSubscriptionWebhookService = async (input: {
     !verifyRazorpayWebhookSignaturePayload({
       rawBody: input.rawBody,
       signature: input.signature,
+      secret: ENV.RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET,
     })
   ) {
     throw new AppError("Invalid Razorpay signature", 401);
@@ -824,31 +1227,82 @@ export const handleSubscriptionWebhookService = async (input: {
       return { duplicate: false };
     }
 
-    if (event === "subscription.activated" || event === "subscription.charged" || event === "subscription.authenticated") {
-      const { startDate, expiryDate } = resolveProviderBillingPeriod(
-        subscription.planSnapshot.billingCycle,
-        subscriptionEntity,
-      );
+    setProviderPayloadEventSnapshot(
+      subscription,
+      input.payload,
+      subscriptionEntity,
+      paymentEntity,
+    );
+
+    if (event === "subscription.authenticated") {
+      const providerPayload = getProviderPayloadObject(subscription.providerPayload);
+      providerPayload.authenticatedAt = new Date();
+      subscription.providerPayload = providerPayload;
+    }
+
+    if (event === "subscription.updated") {
+      await applyScheduledPlanChangeIfReady(subscription, subscriptionEntity);
+      syncProviderBillingFields(subscription, subscriptionEntity);
+    }
+
+    if (event === "subscription.activated" || event === "subscription.charged") {
+      await applyScheduledPlanChangeIfReady(subscription, subscriptionEntity);
+      syncProviderBillingFields(subscription, subscriptionEntity);
       subscription.kind = SubscriptionKind.PAID;
       subscription.status = SubscriptionStatus.ACTIVE;
       subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
-      subscription.startDate = subscription.startDate ?? startDate;
-      subscription.currentPeriodStart = startDate;
-      subscription.currentPeriodEnd = expiryDate;
-      subscription.expiryDate = subscription.currentPeriodEnd;
+      subscription.razorpayPaymentId = subscription.razorpayPaymentId ?? paymentEntity?.id;
       subscription.activatedAt = subscription.activatedAt ?? new Date();
       subscription.graceStartsAt = undefined;
       subscription.graceEndsAt = undefined;
       subscription.accessStatus = SubscriptionAccessStatus.ACTIVE;
     }
 
+    if (event === "subscription.pending") {
+      syncProviderBillingFields(subscription, subscriptionEntity);
+      subscription.status =
+        subscription.status === SubscriptionStatus.PENDING
+          ? SubscriptionStatus.PENDING
+          : SubscriptionStatus.ACTIVE;
+      subscription.paymentStatus = SubscriptionPaymentStatus.FAILED;
+    }
+
     if (event === "subscription.cancelled") {
       subscription.status = SubscriptionStatus.CANCELLED;
-      subscription.cancelledAt = new Date();
+      subscription.cancelledAt = toProviderDate(subscriptionEntity?.ended_at) ?? new Date();
+      subscription.expiryDate = subscription.cancelledAt;
+      subscription.currentPeriodEnd = subscription.cancelledAt;
     }
 
     if (event === "subscription.completed") {
+      const expiryDate =
+        toProviderDate(subscriptionEntity?.ended_at) ??
+        toProviderDate(subscriptionEntity?.current_end) ??
+        new Date();
       subscription.status = SubscriptionStatus.EXPIRED;
+      subscription.expiryDate = expiryDate;
+      subscription.currentPeriodEnd = expiryDate;
+    }
+
+    // Razorpay sends this when all auto-debit retry attempts have failed
+    if (event === "subscription.halted") {
+      syncProviderBillingFields(subscription, subscriptionEntity);
+      subscription.status = SubscriptionStatus.EXPIRED;
+      subscription.paymentStatus = SubscriptionPaymentStatus.FAILED;
+    }
+
+    if (event === "subscription.paused") {
+      subscription.status = SubscriptionStatus.CANCELLED;
+      subscription.cancelledAt = subscription.cancelledAt ?? new Date();
+      subscription.expiryDate = subscription.expiryDate ?? subscription.cancelledAt;
+    }
+
+    if (event === "subscription.resumed") {
+      await applyScheduledPlanChangeIfReady(subscription, subscriptionEntity);
+      syncProviderBillingFields(subscription, subscriptionEntity);
+      subscription.status = SubscriptionStatus.ACTIVE;
+      subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
+      subscription.cancelledAt = undefined;
     }
 
     if (event === "payment.failed") {
@@ -859,12 +1313,15 @@ export const handleSubscriptionWebhookService = async (input: {
     }
 
     syncSubscriptionState(subscription);
-
-    subscription.providerPayload = {
-      ...(subscription.providerPayload ?? {}),
-      webhook: input.payload,
-    };
     await subscription.save();
+
+    if (event === "subscription.activated" || event === "subscription.charged") {
+      await expireSupersededSubscriptions(subscription.restaurantId, undefined, {
+        excludeSubscriptionId: subscription._id,
+        includeActive: true,
+      });
+    }
+
     await markWebhookProcessed(eventId);
 
     return { duplicate: false };
@@ -876,9 +1333,29 @@ export const handleSubscriptionWebhookService = async (input: {
 
 export const processSubscriptionLifecycleJobsService = async () => {
   const now = new Date();
+  // Expire abandoned PENDING checkouts older than 1 hour
+  const ONE_HOUR_AGO = new Date(now.getTime() - 60 * 60 * 1000);
+  await RestaurantSubscriptionModel.updateMany(
+    {
+      status: SubscriptionStatus.PENDING,
+      createdAt: { $lt: ONE_HOUR_AGO },
+    },
+    {
+      $set: {
+        status: SubscriptionStatus.FAILED,
+        accessStatus: SubscriptionAccessStatus.BLOCKED,
+      },
+    },
+  );
+
   const subscriptions = await RestaurantSubscriptionModel.find({
     status: {
-      $in: [SubscriptionStatus.ACTIVE, SubscriptionStatus.EXPIRED, SubscriptionStatus.PENDING],
+      $in: [
+        SubscriptionStatus.ACTIVE,
+        SubscriptionStatus.EXPIRED,
+        SubscriptionStatus.PENDING,
+        SubscriptionStatus.CANCELLED,
+      ],
     },
   }).limit(100);
 

@@ -1923,7 +1923,7 @@ const persistResolvedPaymentConnectionState = async (input: {
   syncRestaurantPaymentConnectionState(input.restaurant, input.productConfig);
   await input.restaurant.save();
 
-  return mapPaymentConnection(input.restaurant);
+  return mapPaymentConnection(input.restaurant.toObject ? input.restaurant.toObject() : input.restaurant);
 };
 
 const upsertRestaurantPaymentConnectionDraft = async (input: {
@@ -2154,7 +2154,7 @@ const deleteRestaurantPaymentConnectionState = async (input: {
 
   await input.restaurant.save();
 
-  return mapPaymentConnection(input.restaurant);
+  return mapPaymentConnection(input.restaurant.toObject ? input.restaurant.toObject() : input.restaurant);
 };
 
 const setRestaurantPaymentConnectionLifecycleState = async (input: {
@@ -2176,7 +2176,7 @@ const setRestaurantPaymentConnectionLifecycleState = async (input: {
 
   await input.restaurant.save();
 
-  return mapPaymentConnection(input.restaurant);
+  return mapPaymentConnection(input.restaurant.toObject ? input.restaurant.toObject() : input.restaurant);
 };
 
 export const getRestaurantPaymentConnectionService = async (
@@ -2213,7 +2213,7 @@ export const getRestaurantPaymentConnectionService = async (
       if (restaurantDoc) {
         syncRestaurantPaymentConnectionState(restaurantDoc, productConfig);
         await restaurantDoc.save();
-        return mapPaymentConnection(restaurantDoc);
+        return mapPaymentConnection(restaurantDoc.toObject());
       }
     } catch {
       return mapPaymentConnection(restaurant);
@@ -2387,7 +2387,7 @@ export const completeRestaurantPaymentConnectionService = async (
 
   await restaurant.save();
 
-  return mapPaymentConnection(restaurant);
+  return mapPaymentConnection(restaurant.toObject ? restaurant.toObject() : restaurant);
 };
 
 export const manageRestaurantPaymentConnectionLifecycleService = async (

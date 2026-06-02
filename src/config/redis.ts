@@ -1,47 +1,65 @@
 import Redis from "ioredis";
+import type { RedisReply } from "rate-limit-redis";
 import { ENV } from "./env";
 
 /**
- * Shared Upstash Redis client (ioredis over TLS).
- *
- * Connection is created lazily and reused across warm Lambda invocations.
- * Set `REDIS_URL` to the "rediss://…" connection string from Upstash.
- *
- * When `REDIS_URL` is empty or invalid (local dev without Redis) the export
- * is `null` so callers fall-back to in-memory rate-limiting gracefully.
+ * Check valid Redis URL
  */
 const isValidRedisUrl = (url: string) =>
   url.startsWith("redis://") || url.startsWith("rediss://");
 
+/**
+ * Create a single shared Redis instance
+ * - reused across requests
+ * - safe for server/Lambda
+ */
 export const redis: Redis | null =
   ENV.REDIS_URL && isValidRedisUrl(ENV.REDIS_URL)
     ? new Redis(ENV.REDIS_URL, {
         maxRetriesPerRequest: 1,
-        enableOfflineQueue: false,
-        connectTimeout: 5_000,
-        lazyConnect: true,
+        enableOfflineQueue: true,
+        connectTimeout: 5000,
       })
     : null;
 
-redis?.on("error", (err) => {
-  console.warn("[Redis] connection error (rate-limiting will use in-memory fallback):", err.message);
-});
+/**
+ * Redis event logs (debugging only)
+ */
+if (redis) {
+  redis.on("connect", () => console.log("[Redis] connecting..."));
+  redis.on("ready", () => console.log("[Redis] ready"));
+  redis.on("error", (err) =>
+    console.warn("[Redis] error:", err.message)
+  );
+  redis.on("close", () => console.log("[Redis] connection closed"));
+}
 
 /**
- * Helper: creates a `sendCommand` function compatible with `rate-limit-redis`.
+ * Health check (safe)
+ * - returns true if Redis works
+ * - never throws
+ */
+export async function isRedisConnected(): Promise<boolean> {
+  if (!redis) return false;
+
+  try {
+    await redis.ping();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rate-limit-redis compatible command handler
  *
- * Wraps every call in a try-catch so a Redis outage never crashes the app —
- * the rate-limiter will simply skip the Redis increment and the request
- * proceeds as if there were no store configured.
+ * IMPORTANT:
+ * - must NOT return fake values like 0
+ * - must NOT swallow Redis response format
+ * - if Redis fails → throw error so fallback works properly
  */
 export const redisSendCommand = redis
-  ? async (command: string, ...args: string[]): Promise<number> => {
-      try {
-        return (await (redis as Redis).call(command, ...args)) as number;
-      } catch (err) {
-        console.warn("[Redis] command failed, falling back to in-memory:", (err as Error).message);
-        return 0;
-      }
+  ? async (command: string, ...args: string[]) => {
+      return redis.call(command, ...args) as Promise<RedisReply>;
     }
   : undefined;
-

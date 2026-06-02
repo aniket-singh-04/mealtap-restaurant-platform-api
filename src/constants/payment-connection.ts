@@ -1,6 +1,3 @@
-// TODO: documentation.md links to Razorpay appendices for the full Route business
-// type/category/subcategory enumerations. Keep the current restaurant-only scope
-// until those exact lists are imported into the codebase.
 export const SUPPORTED_PAYMENT_CONNECTION_BUSINESS_TYPES = [
   "proprietorship",
   "partnership",

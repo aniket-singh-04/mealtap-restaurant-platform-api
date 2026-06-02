@@ -2,9 +2,12 @@ import http from "http";
 import app from "./app";
 import { connectDB } from "./config/db";
 import { ENV } from "./config/env";
+import { isRedisConnected } from "./config/redis";
 
 const bootstrap = async () => {
   await connectDB();
+  const redisStatus = await isRedisConnected();
+  console.log(redisStatus);
 
   const server = http.createServer(app);
 

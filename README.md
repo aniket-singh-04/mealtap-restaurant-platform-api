@@ -36,7 +36,7 @@ Ensure you have **Node.js (v20+)** installed on your core system.
 
 1. **Clone the code** and enter the repository:
    ```bash
-   git clone <your-repo-url>
+   git clone https://github.com/aniket-singh-04/Restaurant-Ordering-Platform-Backend.git
    cd Restaurant-Ordering-Platform-Backend
    ```
 

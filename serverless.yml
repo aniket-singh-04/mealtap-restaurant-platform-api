@@ -1,5 +1,5 @@
 # service: mealtap-backend
-# frameworkVersion: "3"
+# frameworkVersion: "4"
 
 # plugins:
 #   - serverless-esbuild
@@ -16,6 +16,15 @@
 #   logRetentionInDays: 14
 #   logs:
 #     httpApi: true
+#   iam:
+#     role:
+#       statements:
+#         - Effect: Allow
+#           Action:
+#             - s3:GetObject
+#             - s3:PutObject
+#             - s3:DeleteObject
+#           Resource: "arn:aws:s3:::${env:S3_PRIVATE_BUCKET}/*"
 #   environment:
 #     NODE_ENV: ${self:custom.nodeEnv.${self:provider.stage}}
 #     PORT: "2300"
@@ -27,6 +36,7 @@
 #     ENABLE_BACKGROUND_JOBS: "false"
 #     MONGO_URI: ${env:MONGO_URI}
 #     MONGO_REPLICA_SET: ${env:MONGO_REPLICA_SET, ''}
+#     REDIS_URL: ${env:REDIS_URL, ''}
 #     JWT_SECRET: ${env:JWT_SECRET}
 #     JWT_ACCESS_SECRET: ${env:JWT_ACCESS_SECRET, env:JWT_SECRET}
 #     JWT_REFRESH_SECRET: ${env:JWT_REFRESH_SECRET}
@@ -50,13 +60,13 @@
 #     RAZORPAY_SECRET: ${env:RAZORPAY_SECRET, ''}
 #     RAZORPAY_KEY_SECRET: ${env:RAZORPAY_KEY_SECRET, ''}
 #     RAZORPAY_WEBHOOK_SECRET: ${env:RAZORPAY_WEBHOOK_SECRET, ''}
+#     RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET: ${env:RAZORPAY_SUBSCRIPTION_WEBHOOK_SECRET, ''}
 #     RAZORPAY_ROUTE_DEBUG: ${env:RAZORPAY_ROUTE_DEBUG, 'false'}
 #     SMTP_HOST: ${env:SMTP_HOST, ''}
 #     SMTP_PORT: ${env:SMTP_PORT, '587'}
 #     SMTP_USER: ${env:SMTP_USER, ''}
 #     SMTP_PASS: ${env:SMTP_PASS, ''}
 #     EMAIL_FROM: ${env:EMAIL_FROM, 'no-reply@mealtap.in'}
-#     AWS_REGION: ${env:AWS_REGION, 'ap-south-1'}
 #     S3_PRIVATE_BUCKET: ${env:S3_PRIVATE_BUCKET, ''}
 #   httpApi:
 #     cors:
@@ -120,7 +130,7 @@
 #           method: ANY
 #           path: /{proxy+}
 #   jobs:
-#     handler: index.handler
+#     handler: src/jobs.handler
 #     description: Scheduled background jobs
 #     timeout: 120
 #     environment:

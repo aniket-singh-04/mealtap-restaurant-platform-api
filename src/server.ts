@@ -5,15 +5,22 @@ import { ENV } from "./config/env";
 import { isRedisConnected } from "./config/redis";
 
 const bootstrap = async () => {
-  await connectDB();
-  const redisStatus = await isRedisConnected();
-  console.log(redisStatus);
+  try {
+    await connectDB();
+    console.log("Database connected");
 
-  const server = http.createServer(app);
+    const redisStatus = await isRedisConnected();
+    console.log("Redis status:", redisStatus);
 
-  server.listen(ENV.PORT, () => {
-    console.log(`Server running on port ${ENV.PORT}`);
-  });
+    const server = http.createServer(app);
+
+    server.listen(ENV.PORT, () => {
+      console.log(`Server running on port ${ENV.PORT}`);
+    });
+  } catch (error) {
+    console.error("Startup failed:", error);
+    process.exit(1);
+  }
 };
 
 void bootstrap().catch((error) => {

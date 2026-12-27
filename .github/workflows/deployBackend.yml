@@ -49,7 +49,7 @@ jobs:
         run: |
           echo "Checking for npm vulnerabilities..."
           npm audit || echo "Vulnerabilities found, applying fix"
-          npm audit fix --force || echo "Force fix applied"
+          npm audit fix  || echo "Fix applied"
 
 
 

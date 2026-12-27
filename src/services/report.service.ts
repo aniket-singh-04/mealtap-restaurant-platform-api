@@ -7,7 +7,8 @@ import { PaymentAttemptModel } from "../model/paymentAttempt.model";
 import { RestaurantModel } from "../model/restaurant.model";
 import { RefundModel } from "../model/refund.model";
 import { AppError } from "../utils/AppError";
-import { PaymentProvider } from "../types/paymentTypes";
+import { OrderStatus, RefundStatus } from "../types/orderTypes";
+import { PaymentProvider, PaymentStatus } from "../types/paymentTypes";
 import {
   BackgroundJobType,
   ReportArtifactStatus,
@@ -120,7 +121,7 @@ const aggregateReportMetrics = async (restaurantId: string, periodStart: Date, p
   const restaurantObjectId = new Types.ObjectId(restaurantId);
   const orders = await OrderModel.find({
     restaurantId: restaurantObjectId,
-    OrderStatus: "COMPLETED",
+    OrderStatus: OrderStatus.COMPLETED,
     completedAt: {
       $gte: periodStart,
       $lt: periodEnd,
@@ -131,11 +132,11 @@ const aggregateReportMetrics = async (restaurantId: string, periodStart: Date, p
   const [payments, refunds] = await Promise.all([
     PaymentAttemptModel.find({
       orderId: { $in: orderIds },
-      status: "CAPTURED",
+      status: PaymentStatus.CAPTURED,
     }).lean(),
     RefundModel.find({
       orderId: { $in: orderIds },
-      status: "REFUNDED",
+      status: RefundStatus.REFUNDED,
     }).lean(),
   ]);
 

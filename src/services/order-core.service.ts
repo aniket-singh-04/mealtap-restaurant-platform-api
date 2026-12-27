@@ -634,6 +634,20 @@ export const listMyOrdersService = async (actor: Express.AuthUser | undefined) =
   return orders.map(serializeOrder);
 };
 
+const parseOrderStatusFilter = (status?: string): OrderStatus | undefined => {
+  const trimmed = status?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  const matched = Object.values(OrderStatus).find((value) => value === trimmed);
+  if (!matched) {
+    throw new AppError("Invalid order status", 400);
+  }
+
+  return matched;
+};
+
 export const listRestaurantOrdersService = async (
   actor: Express.AuthUser | undefined,
   restaurantId: string,
@@ -641,10 +655,11 @@ export const listRestaurantOrdersService = async (
 ) => {
   const restaurantObjectId = toObjectId(restaurantId, "restaurantId");
   assertRestaurantOrderScope(actor, restaurantObjectId.toString());
+  const orderStatusFilter = parseOrderStatusFilter(status);
 
   const orders = await OrderModel.find({
     restaurantId: restaurantObjectId,
-    ...(status ? { OrderStatus: status } : {}),
+    ...(orderStatusFilter ? { OrderStatus: orderStatusFilter } : {}),
   })
     .sort({ createdAt: -1 })
     .lean();
@@ -669,9 +684,11 @@ export const listBranchOrdersService = async (
     restaurantId: branch.restaurantId,
   });
 
+  const orderStatusFilter = parseOrderStatusFilter(status);
+
   const orders = await OrderModel.find({
     branchId: branchObjectId,
-    ...(status ? { OrderStatus: status } : {}),
+    ...(orderStatusFilter ? { OrderStatus: orderStatusFilter } : {}),
   })
     .sort({ createdAt: -1 })
     .lean();

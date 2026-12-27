@@ -4,6 +4,7 @@ import { PaymentAttemptModel } from "../model/paymentAttempt.model";
 import { RefundLogModel } from "../model/refundLog.model";
 import { RefundModel } from "../model/refund.model";
 import { RefundStatus } from "../types/orderTypes";
+import { PaymentStatus } from "../types/paymentTypes";
 import { RefundActionType } from "../types/platformTypes";
 
 export const findRefundByPaymentAttemptOrIdempotency = async (
@@ -79,5 +80,5 @@ export const appendRefundLog = async (
 export const listCapturedAttemptsForOrder = async (orderId: string) =>
   PaymentAttemptModel.find({
     orderId,
-    status: "CAPTURED",
+    status: PaymentStatus.CAPTURED,
   }).sort({ createdAt: 1 });

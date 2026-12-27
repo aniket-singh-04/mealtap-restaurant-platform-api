@@ -9,6 +9,7 @@ import {
   AdminActionType,
   type PaginatedAdminResponse,
 } from "../../types/admin.types";
+import { RefundStatus } from "../../types/orderTypes";
 import { PaymentStatus as PaymentAttemptStatus } from "../../types/paymentTypes";
 import { AppError } from "../../utils/AppError";
 import {
@@ -96,9 +97,15 @@ export const listAdminPaymentsService = async (query: {
     }
   }
 
-  if (query.refundStatus?.trim()) {
+  const rawRefundStatus = query.refundStatus?.trim();
+  if (rawRefundStatus) {
+    const refundStatus = Object.values(RefundStatus).find((value) => value === rawRefundStatus);
+    if (!refundStatus) {
+      throw new AppError("Invalid refundStatus", 400);
+    }
+
     const attemptIds = await RefundModel.distinct("paymentAttemptId", {
-      status: query.refundStatus.trim(),
+      status: refundStatus,
     });
     filter._id = { $in: attemptIds };
   }

@@ -16,7 +16,6 @@ concurrency:
 
 env:
   NODE_VERSION: 22
-  AWS_REGION: ap-south-1
 
 jobs:
   deploy:

@@ -75,10 +75,10 @@ const ImageSchema = new Schema(
       type: Boolean,
       default: false,
     },
-    // displayOrder: {
-    //   type: Number,
-    //   default: 0,
-    // },
+    displayOrder: {
+      type: Number,
+      default: 0,
+    },
   },
   {
     _id: false,

@@ -13,6 +13,7 @@ const refreshCookieOptions = {
   secure: process.env.NODE_ENV === "production",
   sameSite: "lax" as const,
   signed: true,
+  path: "/",
 };
 
 const ADMIN_REFRESH_COOKIE = "arid";
@@ -80,13 +81,15 @@ export const adminLogout = asyncHandler(async (req: Request, res: Response) => {
     throw new AppError("No active session found", 401);
   }
 
-  if (refreshToken) {
-    await adminLogoutService(req, refreshToken, true);
-  } else if (authHeader) {
-    await adminLogoutService(req, authHeader.slice("Bearer ".length));
+  try {
+    if (refreshToken) {
+      await adminLogoutService(req, refreshToken, true);
+    } else if (authHeader) {
+      await adminLogoutService(req, authHeader.slice("Bearer ".length));
+    }
+  } finally {
+    res.clearCookie(ADMIN_REFRESH_COOKIE, refreshCookieOptions);
   }
-
-  res.clearCookie(ADMIN_REFRESH_COOKIE, refreshCookieOptions);
 
   res.status(200).json({
     success: true,

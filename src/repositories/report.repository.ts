@@ -13,6 +13,7 @@ export const upsertReportArtifact = async (input: {
   ReportArtifactModel.findOneAndUpdate(
     {
       restaurantId: input.restaurantId,
+      branchId: input.branchId ?? null,
       periodType: input.periodType,
       periodStart: input.periodStart,
       periodEnd: input.periodEnd,
@@ -20,6 +21,7 @@ export const upsertReportArtifact = async (input: {
     {
       $setOnInsert: {
         ...input,
+        branchId: input.branchId ?? null,
         status: ReportArtifactStatus.PENDING,
       },
     },

@@ -1,7 +1,18 @@
 import { Types } from "mongoose";
+import { BranchModel } from "../model/branch.model";
 import { OrderModel } from "../model/order.model";
 import { AppError } from "../utils/AppError";
+import { AdminRole } from "../types/admin.types";
+import { OrderStatus } from "../types/orderTypes";
 import { UserRole } from "../types/userType";
+
+const ANALYTICS_INCLUDED_ORDER_STATUSES = [
+  OrderStatus.PLACED,
+  OrderStatus.ACCEPTED,
+  OrderStatus.PREPARING,
+  OrderStatus.READY,
+  OrderStatus.COMPLETED,
+];
 
 const toObjectId = (value: string, fieldName: string) => {
   if (!Types.ObjectId.isValid(value)) {
@@ -22,15 +33,21 @@ const assertAnalyticsScope = (
     return;
   }
 
-  if (target.restaurantId && actor.restroId?.toString() === target.restaurantId) {
-    return;
+  if (actor.role === UserRole.RESTRO_OWNER) {
+    if (target.restaurantId && actor.restroId?.toString() === target.restaurantId) {
+      return;
+    }
+    throw new AppError("Forbidden", 403);
   }
 
-  if (
-    target.branchId &&
-    (actor.branchIds ?? []).some((id) => id.toString() === target.branchId)
-  ) {
-    return;
+  if (actor.role === UserRole.BRANCH_OWNER) {
+    if (
+      target.branchId &&
+      (actor.branchIds ?? []).some((id) => id.toString() === target.branchId)
+    ) {
+      return;
+    }
+    throw new AppError("Forbidden", 403);
   }
 
   throw new AppError("Forbidden", 403);
@@ -40,11 +57,16 @@ export const getRestaurantOverviewService = async (
   actor: Express.AuthUser | undefined,
   restaurantId: string,
 ) => {
-  assertAnalyticsScope(actor, { restaurantId });
   const restaurantObjectId = toObjectId(restaurantId, "restaurantId");
+  assertAnalyticsScope(actor, { restaurantId: restaurantObjectId.toString() });
 
   const [summary] = await OrderModel.aggregate([
-    { $match: { restaurantId: restaurantObjectId } },
+    {
+      $match: {
+        restaurantId: restaurantObjectId,
+        OrderStatus: { $in: ANALYTICS_INCLUDED_ORDER_STATUSES },
+      },
+    },
     {
       $group: {
         _id: null,
@@ -66,11 +88,24 @@ export const getBranchTrendsService = async (
   actor: Express.AuthUser | undefined,
   branchId: string,
 ) => {
-  assertAnalyticsScope(actor, { branchId });
   const branchObjectId = toObjectId(branchId, "branchId");
+  const branch = await BranchModel.findById(branchObjectId).select("restaurantId").lean();
+  if (!branch) {
+    throw new AppError("Branch not found", 404);
+  }
+
+  assertAnalyticsScope(actor, {
+    branchId: branchObjectId.toString(),
+    restaurantId: branch.restaurantId.toString(),
+  });
 
   return OrderModel.aggregate([
-    { $match: { branchId: branchObjectId } },
+    {
+      $match: {
+        branchId: branchObjectId,
+        OrderStatus: { $in: ANALYTICS_INCLUDED_ORDER_STATUSES },
+      },
+    },
     {
       $group: {
         _id: {
@@ -86,12 +121,20 @@ export const getBranchTrendsService = async (
   ]);
 };
 
-export const getPlatformOverviewService = async (actor: Express.AuthUser | undefined) => {
-  if (!actor || actor.role !== UserRole.ADMIN) {
+export const getPlatformOverviewService = async (
+  actor: Express.AuthUser | Express.Request["admin"] | undefined,
+) => {
+  const role = actor?.role;
+  if (!actor || (role !== UserRole.ADMIN && role !== AdminRole.SUPER_ADMIN)) {
     throw new AppError("Forbidden", 403);
   }
 
   const [summary] = await OrderModel.aggregate([
+    {
+      $match: {
+        OrderStatus: { $in: ANALYTICS_INCLUDED_ORDER_STATUSES },
+      },
+    },
     {
       $group: {
         _id: null,

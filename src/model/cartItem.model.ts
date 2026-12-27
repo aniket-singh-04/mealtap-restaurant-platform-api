@@ -4,6 +4,9 @@ import { ICartAddon, ICartItem } from "../types/cartItem.type";
 
 export const CartAddonSchema = new Schema<ICartAddon>(
     {
+        addonId: {
+            type: Schema.Types.ObjectId,
+        },
         nameSnapshot: {
             type: String,
             required: true,
@@ -119,4 +122,5 @@ CartItemSchema.index(
    MODEL EXPORT
 ============================== */
 
-export const OrderModel = model<ICartItem>("CartItem", CartItemSchema);
+export const CartItemModel = model<ICartItem>("CartItem", CartItemSchema);
+export const OrderModel = CartItemModel;

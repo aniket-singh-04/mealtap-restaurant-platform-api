@@ -4,7 +4,7 @@ import { BranchStatus, IBranch, IBranchOwner, IStaffId } from "../types/branchTy
 
 const StaffIdSchema = new Schema<IStaffId>(
   {
-    staffId: { type: Schema.Types.ObjectId, required: true, ref: "Staff" },
+    staffId: { type: Schema.Types.ObjectId, required: true, ref: "User" },
     role: { type: String },
     name: { type: String },
     email: { type: String, lowercase: true, trim: true },

@@ -16,7 +16,9 @@ export const getUsersByRestaurant = asyncHandler(
     res: Response,
   ) => {
     const restaurantId =
-      typeof req.query.restaurantId === "string" ? req.query.restaurantId : "";
+      typeof req.query.restaurantId === "string" && req.query.restaurantId.trim()
+        ? req.query.restaurantId.trim()
+        : undefined;
 
     const users = await listManagedUsersByRestaurantService(req, restaurantId);
 

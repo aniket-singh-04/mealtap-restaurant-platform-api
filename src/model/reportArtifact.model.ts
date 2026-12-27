@@ -65,7 +65,7 @@ const ReportArtifactSchema = new Schema(
 );
 
 ReportArtifactSchema.index(
-  { restaurantId: 1, periodType: 1, periodStart: 1, periodEnd: 1 },
+  { restaurantId: 1, branchId: 1, periodType: 1, periodStart: 1, periodEnd: 1 },
   { unique: true },
 );
 ReportArtifactSchema.index({ status: 1, expiresAt: 1 });

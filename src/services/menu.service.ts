@@ -1,7 +1,7 @@
 import type { Request } from "express";
 import { Types } from "mongoose";
 import { BranchModel } from "../model/branch.model";
-import { OrderModel as CartItemModel } from "../model/cartItem.model";
+import { CartItemModel } from "../model/cartItem.model";
 import { MenuModel } from "../model/menu.model";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
@@ -12,6 +12,7 @@ import {
   getSignedUploadUrl,
 } from "./s3.service";
 import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
+import { assertRestaurantPlatformOperationalService } from "./restaurant.service";
 import { validateVideoFromS3 } from "./video-validation.service";
 
 type ViewMenuOptions = {
@@ -381,6 +382,7 @@ export const viewMenuService = async ({
     .lean();
 
   if (menuList[0]?.restaurantId) {
+    await assertRestaurantPlatformOperationalService(menuList[0].restaurantId);
     await assertRestaurantOperationalSubscriptionAccessService(menuList[0].restaurantId);
   }
 
@@ -402,6 +404,7 @@ export const getMenuByIdService = async (menuId: string) => {
     throw new AppError("Menu item not found", 404);
   }
 
+  await assertRestaurantPlatformOperationalService(menu.restaurantId);
   await assertRestaurantOperationalSubscriptionAccessService(menu.restaurantId);
 
   return serializeMenu(menu);
@@ -472,6 +475,16 @@ export const updateMenuService = async (
   await assertRestaurantBranchRelation(payload.restaurantId, branchIds);
   assertMenuWriteAccess(req, payload.restaurantId, branchIds);
 
+  /* ── Video: server-side validation BEFORE saving (only if changed) ── */
+  const nextVideo = normalizeVideo(payload.video, payload.restaurantId);
+  if (
+    nextVideo?.s3Key &&
+    !isHttpAssetUrl(nextVideo.s3Key) &&
+    nextVideo.s3Key !== existingMenu.video?.s3Key
+  ) {
+    await validateVideoFromS3(nextVideo.s3Key, nextVideo.mimeType);
+  }
+
   const updatedMenu = await MenuModel.findOneAndUpdate(
     {
       _id: menuObjectId,
@@ -494,16 +507,6 @@ export const updateMenuService = async (
 
   if (!updatedMenu) {
     throw new AppError("Menu item not found", 404);
-  }
-
-  /* ── Video: server-side validation (only if changed) ────────────── */
-  const nextVideo = normalizeVideo(payload.video, payload.restaurantId);
-  if (
-    nextVideo?.s3Key &&
-    !isHttpAssetUrl(nextVideo.s3Key) &&
-    nextVideo.s3Key !== existingMenu.video?.s3Key
-  ) {
-    await validateVideoFromS3(nextVideo.s3Key, nextVideo.mimeType);
   }
 
   /* ── Cleanup orphaned image keys ─────────────────────────────── */
@@ -546,28 +549,27 @@ export const deleteMenuService = async (req: Request, menuId: string) => {
   const imageKeys = getStorageKeys(menu.images ?? []);
   const videoKey = menu.video?.s3Key?.trim();
   const allAssetKeys = videoKey ? [...imageKeys, videoKey] : imageKeys;
-  const failedKeys = await cleanupOrphanedStorageKeys(
-    allAssetKeys,
-    menu.restaurantId.toString(),
-    menuId,
-  );
-
-  if (failedKeys.length) {
-    throw new AppError(
-      "We could not delete one or more menu images. Please try again.",
-      502,
-      { imageKeys: failedKeys },
-    );
-  }
 
   await Promise.all([
     CartItemModel.deleteMany({ menuId: menuObjectId }),
     MenuModel.deleteOne({ _id: menuObjectId }),
   ]);
 
+  const failedKeys = await cleanupOrphanedStorageKeys(
+    allAssetKeys,
+    menu.restaurantId.toString(),
+    menuId,
+  );
+
   return {
     menuId,
     message: "Menu item deleted successfully.",
+    ...(failedKeys.length
+      ? {
+          warning:
+            "Menu was deleted, but one or more assets could not be removed from storage.",
+        }
+      : {}),
   };
 };
 

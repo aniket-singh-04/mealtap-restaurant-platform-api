@@ -28,9 +28,11 @@ export const getAdminPaymentById = asyncHandler(
 
 export const refundAdminPayment = asyncHandler(
   async (req: Request<{ paymentAttemptId: string }>, res: Response) => {
-    const idempotencyKey =
+    const rawIdempotencyKey =
       (req.headers["idempotency-key"] as string | undefined) ??
       req.body?.idempotencyKey;
+    const idempotencyKey =
+      typeof rawIdempotencyKey === "string" ? rawIdempotencyKey.trim() : "";
 
     if (!idempotencyKey) {
       return res.status(400).json({

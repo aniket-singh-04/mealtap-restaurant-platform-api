@@ -43,6 +43,16 @@ export const validateVideoFromS3 = async (
     }),
   );
 
+  if (
+    typeof response.ContentLength === "number" &&
+    response.ContentLength > MAX_VIDEO_SIZE_BYTES
+  ) {
+    throw new AppError(
+      `Video file size (${(response.ContentLength / (1024 * 1024)).toFixed(1)} MB) exceeds the 10 MB limit.`,
+      400,
+    );
+  }
+
   const body = await response.Body?.transformToByteArray();
   if (!body || body.length === 0) {
     throw new AppError("Uploaded video file is empty or unreadable.", 400);

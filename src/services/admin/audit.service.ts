@@ -1,4 +1,4 @@
-import type { ClientSession } from "mongoose";
+import { Types, type ClientSession } from "mongoose";
 import type { Request } from "express";
 import { AdminActionLogModel } from "../../model/adminActionLog.model";
 import type {
@@ -7,8 +7,9 @@ import type {
   AdminActionType,
   PaginatedAdminResponse,
 } from "../../types/admin.types";
+import { AppError } from "../../utils/AppError";
 import { sha256 } from "../../utils/security";
-import { buildPaginatedResponse, buildRegex, parsePagination } from "./common";
+import { buildPaginatedResponse, parsePagination } from "./common";
 
 type RecordAdminActionInput = {
   adminId?: string | null;
@@ -78,12 +79,11 @@ export const listAdminActionLogsService = async (query: {
   }
 
   if (query.adminId?.trim()) {
-    filter.adminId = query.adminId.trim();
-  }
-
-  const searchRegex = buildRegex(query.actionType);
-  if (!filter.actionType && searchRegex) {
-    filter.actionType = searchRegex;
+    const trimmedAdminId = query.adminId.trim();
+    if (!Types.ObjectId.isValid(trimmedAdminId)) {
+      throw new AppError("Invalid adminId", 400);
+    }
+    filter.adminId = trimmedAdminId;
   }
 
   const [logs, total] = await Promise.all([

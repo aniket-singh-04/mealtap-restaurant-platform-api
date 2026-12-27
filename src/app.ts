@@ -85,6 +85,7 @@ export const createApp = (): Application => {
       limit: 300,
       standardHeaders: true,
       legacyHeaders: false,
+      passOnStoreError: true,
       ...(redisSendCommand
         ? {
             store: new RedisStore({

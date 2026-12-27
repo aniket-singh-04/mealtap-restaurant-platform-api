@@ -11,7 +11,10 @@ const paymentModeValues = creatablePaymentCollectionModes;
 
 const orderItemSchema = z.object({
   menuId: z.string().min(1, "Menu ID is required"),
-  quantity: z.number().min(1, "Quantity must be at least 1"),
+  quantity: z
+    .number()
+    .int("Quantity must be a whole number")
+    .min(1, "Quantity must be at least 1"),
   addOns: z
     .array(
       z.object({

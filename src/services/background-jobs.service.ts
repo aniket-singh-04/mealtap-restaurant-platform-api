@@ -31,25 +31,32 @@ const handleBackgroundJob = async (job: any) => {
   }
 };
 
+const MAX_REFUND_JOB_ATTEMPTS = 5;
+
 export const processDueBackgroundJobsService = async (limit = 10) => {
   const claimedJobs = await claimDueBackgroundJobs(limit);
   let processed = 0;
 
   for (const job of claimedJobs) {
+    const lockToken = typeof job.lockToken === "string" ? job.lockToken : undefined;
     try {
       await handleBackgroundJob(job);
-      await completeBackgroundJob(job._id.toString());
+      await completeBackgroundJob(job._id.toString(), lockToken);
       processed += 1;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Background job failed";
-      if (job.type === BackgroundJobType.REFUND_PROCESS) {
+      if (
+        job.type === BackgroundJobType.REFUND_PROCESS &&
+        (job.attempts ?? 1) < MAX_REFUND_JOB_ATTEMPTS
+      ) {
         await rescheduleBackgroundJob(
           job._id.toString(),
           new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS),
           message,
+          lockToken,
         );
       } else {
-        await failBackgroundJob(job._id.toString(), message);
+        await failBackgroundJob(job._id.toString(), message, lockToken);
       }
     }
   }

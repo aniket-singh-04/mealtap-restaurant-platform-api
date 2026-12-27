@@ -14,6 +14,7 @@ import {
   updateRefundRecordById,
 } from "../repositories/refund.repository";
 import { enqueueBackgroundJob } from "../repositories/background-job.repository";
+import { RefundModel } from "../model/refund.model";
 import { PaymentProvider, PaymentStatus } from "../types/paymentTypes";
 import { OrderStatus, RefundStatus } from "../types/orderTypes";
 import { BackgroundJobType, RefundActionType } from "../types/platformTypes";
@@ -30,6 +31,7 @@ const razorpay =
 
 const PREPARING_REFUND_PERCENT_BPS = 2500;
 const FULL_REFUND_PERCENT_BPS = 10000;
+const MAX_REFUND_RETRIES = 5;
 
 const mapProviderError = (error: unknown, fallbackMessage: string) => {
   const providerError = error as {
@@ -53,27 +55,56 @@ const mapProviderError = (error: unknown, fallbackMessage: string) => {
   return new AppError(message, statusCode);
 };
 
+const resolveOrderStatusForRefundPolicy = (
+  order: {
+    OrderStatus: OrderStatus;
+    statusHistory?: Array<{ state: OrderStatus }>;
+  },
+  orderStatusOverride?: OrderStatus,
+) => {
+  if (orderStatusOverride && orderStatusOverride !== OrderStatus.CANCELLED) {
+    return orderStatusOverride;
+  }
+
+  if (order.OrderStatus !== OrderStatus.CANCELLED) {
+    return order.OrderStatus;
+  }
+
+  const history = order.statusHistory ?? [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const entry = history[index];
+    if (entry && entry.state !== OrderStatus.CANCELLED) {
+      return entry.state;
+    }
+  }
+
+  return order.OrderStatus;
+};
+
 const calculateRefundPolicy = (
   order: {
     OrderStatus: OrderStatus;
     totalsSnapshot: { grandTotal: number };
+    statusHistory?: Array<{ state: OrderStatus }>;
   },
   capturedAmount: number,
+  alreadyRefundedAmount = 0,
+  orderStatusOverride?: OrderStatus,
 ) => {
+  const effectiveStatus = resolveOrderStatusForRefundPolicy(order, orderStatusOverride);
   const refundPercentBps =
     [
       OrderStatus.PREPARING,
       OrderStatus.READY,
       OrderStatus.COMPLETED,
-    ].includes(order.OrderStatus)
+    ].includes(effectiveStatus)
       ? PREPARING_REFUND_PERCENT_BPS
       : FULL_REFUND_PERCENT_BPS;
 
   const baseOrderAmount = order.totalsSnapshot.grandTotal;
-  const requestedAmount = Math.min(
-    Math.round((baseOrderAmount * refundPercentBps) / 10000),
-    capturedAmount,
-  );
+  const maxPolicyRefund = Math.round((baseOrderAmount * refundPercentBps) / 10000);
+  const remainingPolicyAllowance = Math.max(maxPolicyRefund - alreadyRefundedAmount, 0);
+  const requestedAmount = Math.min(remainingPolicyAllowance, capturedAmount);
 
   return {
     refundPercentBps,
@@ -103,7 +134,12 @@ export const createOrGetRefundRecordService = async (input: {
   idempotencyKey: string;
   reason?: string;
   session?: mongoose.ClientSession;
+  orderStatusAtCancellation?: OrderStatus;
 }) => {
+  if (!Types.ObjectId.isValid(input.paymentAttemptId)) {
+    throw new AppError("Invalid paymentAttemptId", 400);
+  }
+
   const existingRefund = await findRefundByPaymentAttemptOrIdempotency(
     input.paymentAttemptId,
     input.idempotencyKey,
@@ -111,6 +147,9 @@ export const createOrGetRefundRecordService = async (input: {
   );
 
   if (existingRefund) {
+    if (existingRefund.paymentAttemptId.toString() !== input.paymentAttemptId) {
+      throw new AppError("Idempotency-Key has already been used for another refund", 409);
+    }
     return existingRefund;
   }
 
@@ -128,7 +167,27 @@ export const createOrGetRefundRecordService = async (input: {
     throw new AppError("Order not found", 404);
   }
 
-  const refundPolicy = calculateRefundPolicy(order as any, attempt.amount);
+  const existingOrderRefunds = await RefundModel.find({
+    orderId: order._id,
+    paymentAttemptId: { $ne: attempt._id },
+  })
+    .session(input.session ?? null)
+    .lean();
+  const alreadyAllocatedAmount = existingOrderRefunds.reduce(
+    (sum, refund) => sum + (refund.requestedAmount ?? refund.amount ?? 0),
+    0,
+  );
+
+  const refundPolicy = calculateRefundPolicy(
+    order as any,
+    attempt.amount,
+    alreadyAllocatedAmount,
+    input.orderStatusAtCancellation,
+  );
+  if (refundPolicy.requestedAmount <= 0) {
+    throw new AppError("No refundable amount remaining for this payment", 400);
+  }
+
   const manualActionRequired = attempt.provider === PaymentProvider.CASH;
 
   const refund = await createRefundRecord(
@@ -145,7 +204,10 @@ export const createOrGetRefundRecordService = async (input: {
       initiatedByActorType: input.actorType,
       initiatedByActorId: input.actorId,
       reason: input.reason,
-      orderStatusAtRequest: order.OrderStatus,
+      orderStatusAtRequest: resolveOrderStatusForRefundPolicy(
+        order as any,
+        input.orderStatusAtCancellation,
+      ),
       refundPercentBps: refundPolicy.refundPercentBps,
       baseOrderAmount: refundPolicy.baseOrderAmount,
       capturedRefundableAmount: refundPolicy.capturedRefundableAmount,
@@ -160,43 +222,66 @@ export const createOrGetRefundRecordService = async (input: {
     throw new AppError("Refund record could not be created", 500);
   }
 
-  await appendRefundLog({
-    refundId: refund._id,
-    orderId: refund.orderId,
-    restaurantId: refund.restaurantId,
-    branchId: refund.branchId,
-    actionType: RefundActionType.CREATED,
-    status: refund.status,
-    message: manualActionRequired
-      ? "Cash refund requires manual follow-up."
-      : "Refund record created.",
-    metadata: {
-      requestedAmount: refund.requestedAmount,
-      refundPercentBps: refund.refundPercentBps,
+  await appendRefundLog(
+    {
+      refundId: refund._id,
+      orderId: refund.orderId,
+      restaurantId: refund.restaurantId,
+      branchId: refund.branchId,
+      actionType: RefundActionType.CREATED,
+      status: refund.status,
+      message: manualActionRequired
+        ? "Cash refund requires manual follow-up."
+        : "Refund record created.",
+      metadata: {
+        requestedAmount: refund.requestedAmount,
+        refundPercentBps: refund.refundPercentBps,
+      },
     },
-  });
+    input.session,
+  );
 
-  await enqueueBackgroundJob({
-    type: BackgroundJobType.REFUND_PROCESS,
-    dedupeKey: `refund:${refund._id.toString()}`,
-    runAt: new Date(),
-    payload: {
-      refundId: refund._id.toString(),
-    },
-  });
+  if (!input.session) {
+    await enqueueBackgroundJob({
+      type: BackgroundJobType.REFUND_PROCESS,
+      dedupeKey: `refund:${refund._id.toString()}`,
+      runAt: new Date(),
+      payload: {
+        refundId: refund._id.toString(),
+      },
+    });
+  }
 
   return refund;
 };
 
 export const processRefundByIdService = async (refundId: string) => {
-  const refund = await findRefundById(refundId);
-  if (!refund) {
-    throw new AppError("Refund not found", 404);
+  if (!Types.ObjectId.isValid(refundId)) {
+    throw new AppError("Invalid refundId", 400);
   }
 
-  if ([RefundStatus.REFUNDED, RefundStatus.PROCESSING].includes(refund.status)) {
-    return refund;
+  const claimedRefund = await RefundModel.findOneAndUpdate(
+    {
+      _id: refundId,
+      status: { $in: [RefundStatus.PENDING, RefundStatus.FAILED] },
+    },
+    {
+      $set: {
+        status: RefundStatus.PROCESSING,
+      },
+    },
+    { new: true },
+  );
+
+  if (!claimedRefund) {
+    const existing = await findRefundById(refundId);
+    if (!existing) {
+      throw new AppError("Refund not found", 404);
+    }
+    return existing;
   }
+
+  const refund = claimedRefund;
 
   const attempt = await findPaymentAttemptById(refund.paymentAttemptId.toString());
   if (!attempt) {
@@ -292,22 +377,39 @@ export const processRefundByIdService = async (refundId: string) => {
 
     return processedRefund;
   } catch (error) {
-    const nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
-    const failedRefund = await updateRefundRecordById(refundId, {
-      status: RefundStatus.FAILED,
-      failedAt: new Date(),
-      nextRetryAt,
-      lastErrorMessage: (error as Error)?.message ?? "Refund processing failed",
-    });
-
-    await enqueueBackgroundJob({
-      type: BackgroundJobType.REFUND_PROCESS,
-      dedupeKey: `refund:${refundId}`,
-      runAt: nextRetryAt,
-      payload: {
-        refundId,
+    const nextRetryCount = (refund.retryCount ?? 0) + 1;
+    const exhaustedRetries = nextRetryCount >= MAX_REFUND_RETRIES;
+    const nextRetryAt = exhaustedRetries
+      ? null
+      : new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
+    const failedRefund = await RefundModel.findByIdAndUpdate(
+      refundId,
+      {
+        $set: {
+          status: RefundStatus.FAILED,
+          failedAt: new Date(),
+          nextRetryAt,
+          manualActionRequired: exhaustedRetries,
+          lastErrorMessage: (error as Error)?.message ?? "Refund processing failed",
+        },
+        $inc: {
+          retryCount: 1,
+        },
       },
-    });
+      { new: true },
+    );
+
+    if (nextRetryAt) {
+      await enqueueBackgroundJob({
+        type: BackgroundJobType.REFUND_PROCESS,
+        dedupeKey: `refund:${refundId}`,
+        runAt: nextRetryAt,
+        payload: {
+          refundId,
+        },
+        resetIfCompleted: true,
+      });
+    }
 
     if (failedRefund) {
       await appendRefundLog({
@@ -315,10 +417,13 @@ export const processRefundByIdService = async (refundId: string) => {
         orderId: failedRefund.orderId,
         restaurantId: failedRefund.restaurantId,
         branchId: failedRefund.branchId,
-        actionType: RefundActionType.RETRY_SCHEDULED,
+        actionType: exhaustedRetries
+          ? RefundActionType.MANUAL_REVIEW_REQUIRED
+          : RefundActionType.RETRY_SCHEDULED,
         status: failedRefund.status,
         message: failedRefund.lastErrorMessage ?? "Refund failed and was rescheduled.",
         metadata: {
+          retryCount: nextRetryCount,
           nextRetryAt,
         },
       });
@@ -334,19 +439,23 @@ export const queueRefundsForCancelledOrderService = async (input: {
   actorType: "admin" | "customer" | "staff" | "system";
   actorId?: Types.ObjectId;
   reason?: string;
+  orderStatusAtCancellation?: OrderStatus;
 }) => {
   const attempts = await listCapturedAttemptsForOrder(input.orderId);
-  const refunds = await Promise.all(
-    attempts.map((attempt) =>
-      createOrGetRefundRecordService({
-        paymentAttemptId: attempt._id.toString(),
-        actorType: input.actorType,
-        actorId: input.actorId,
-        idempotencyKey: `refund_${attempt._id.toString()}`,
-        reason: input.reason,
-      }),
-    ),
-  );
+  const refunds: any[] = [];
+  for (const attempt of attempts) {
+    const refund = await createOrGetRefundRecordService({
+      paymentAttemptId: attempt._id.toString(),
+      actorType: input.actorType,
+      actorId: input.actorId,
+      idempotencyKey: `refund_${attempt._id.toString()}`,
+      reason: input.reason,
+      orderStatusAtCancellation: input.orderStatusAtCancellation,
+    }).catch(() => null);
+    if (refund) {
+      refunds.push(refund);
+    }
+  }
 
   await Promise.all(
     refunds.map((refund) => processRefundByIdService(refund._id.toString()).catch(() => refund)),
@@ -366,10 +475,34 @@ export const refundPaymentService = async (input: {
   return processRefundByIdService(refund._id.toString());
 };
 
-export const retryPendingRefundsService = async () => ({
-  attempted: 0,
-  processed: 0,
-});
+export const retryPendingRefundsService = async () => {
+  const dueRefunds = await RefundModel.find({
+    status: { $in: [RefundStatus.PENDING, RefundStatus.FAILED] },
+    manualActionRequired: { $ne: true },
+    retryCount: { $lt: MAX_REFUND_RETRIES },
+    $or: [{ nextRetryAt: { $lte: new Date() } }, { nextRetryAt: null }],
+  })
+    .sort({ nextRetryAt: 1, createdAt: 1 })
+    .limit(20)
+    .lean();
+
+  let processed = 0;
+  for (const refund of dueRefunds) {
+    try {
+      const result = await processRefundByIdService(refund._id.toString());
+      if (result?.status === RefundStatus.REFUNDED) {
+        processed += 1;
+      }
+    } catch {
+      // Retry scheduling and failure logging happen inside processRefundByIdService.
+    }
+  }
+
+  return {
+    attempted: dueRefunds.length,
+    processed,
+  };
+};
 
 export const listRefundPolicyAndLogsForOrderService = async (orderId: string) => {
   const [policy, logs] = await Promise.all([

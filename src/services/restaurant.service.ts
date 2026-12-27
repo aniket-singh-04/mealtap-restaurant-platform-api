@@ -1493,17 +1493,44 @@ export const updateRestaurantService = async (
 ) => {
   const restaurantObjectId = toRestaurantObjectId(restaurantId);
   assertRestaurantAccess(req, restaurantId);
+  if (req.user?.role !== UserRole.ADMIN) {
+    await assertRestaurantPlatformOperationalService(restaurantObjectId);
+  }
 
   const updateData = normalizeRestaurantPayload(payload);
-  if (!Object.keys(updateData).length) {
+  const unsetData: Record<string, 1> = {};
+
+  if (payload.legalName !== undefined && updateData.legalName === undefined) {
+    delete updateData.legalName;
+    unsetData.legalName = 1;
+  }
+
+  if (payload.gstNumber !== undefined && updateData.gstNumber === undefined) {
+    delete updateData.gstNumber;
+    unsetData.gstNumber = 1;
+  }
+
+  const definedUpdateData = Object.fromEntries(
+    Object.entries(updateData).filter(([, value]) => value !== undefined),
+  ) as Partial<IRestaurant>;
+
+  if (!Object.keys(definedUpdateData).length && !Object.keys(unsetData).length) {
     throw new AppError("No restaurant changes were provided.", 400);
   }
 
-  await assertRestaurantUniqueness(updateData, restaurantId);
+  await assertRestaurantUniqueness(definedUpdateData, restaurantId);
+
+  const mongoUpdate: Record<string, unknown> = {};
+  if (Object.keys(definedUpdateData).length) {
+    mongoUpdate.$set = definedUpdateData;
+  }
+  if (Object.keys(unsetData).length) {
+    mongoUpdate.$unset = unsetData;
+  }
 
   const restaurant = await RestaurantModel.findByIdAndUpdate(
     restaurantObjectId,
-    updateData,
+    mongoUpdate,
     { new: true, runValidators: true },
   );
 
@@ -2251,6 +2278,9 @@ export const startRestaurantPaymentConnectionService = async (
 ) => {
   const restaurantObjectId = toRestaurantObjectId(restaurantId);
   assertRestaurantAccess(req, restaurantId);
+  if (req.user?.role !== UserRole.ADMIN) {
+    await assertRestaurantPlatformOperationalService(restaurantObjectId);
+  }
 
   const lock = await acquirePaymentConnectionLock(restaurantObjectId.toString(), "ONBOARD");
   if (!lock.restaurant) {
@@ -2359,6 +2389,9 @@ export const completeRestaurantPaymentConnectionService = async (
 ) => {
   const restaurantObjectId = toRestaurantObjectId(restaurantId);
   assertRestaurantAccess(req, restaurantId);
+  if (req.user?.role !== UserRole.ADMIN) {
+    await assertRestaurantPlatformOperationalService(restaurantObjectId);
+  }
   await sanitizeStoredPaymentConnectionLock(restaurantObjectId.toString());
 
   const restaurant = await RestaurantModel.findById(restaurantObjectId);
@@ -2397,6 +2430,9 @@ export const manageRestaurantPaymentConnectionLifecycleService = async (
 ) => {
   const restaurantObjectId = toRestaurantObjectId(restaurantId);
   assertRestaurantAccess(req, restaurantId);
+  if (req.user?.role !== UserRole.ADMIN) {
+    await assertRestaurantPlatformOperationalService(restaurantObjectId);
+  }
   await sanitizeStoredPaymentConnectionLock(restaurantObjectId.toString());
 
   const lock = await acquirePaymentConnectionLock(restaurantObjectId.toString(), "MANAGE");

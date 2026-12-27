@@ -149,13 +149,15 @@ export const logout = asyncHandler(async (req, res: Response) => {
     throw new AppError("No active session found", 401);
   }
 
-  if (refreshToken) {
-    await logoutService(refreshToken, true);
-  } else if (authHeader) {
-    await logoutService(authHeader.slice("Bearer ".length));
+  try {
+    if (refreshToken) {
+      await logoutService(refreshToken, true);
+    } else if (authHeader) {
+      await logoutService(authHeader.slice("Bearer ".length));
+    }
+  } finally {
+    res.clearCookie("rid", refreshCookieOptions);
   }
-
-  res.clearCookie("rid", refreshCookieOptions);
 
   return res.status(200).json({
     success: true,

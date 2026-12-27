@@ -5,9 +5,11 @@ import { BranchModel } from "../model/branch.model";
 import { MenuModel } from "../model/menu.model";
 import { RestaurantModel } from "../model/restaurant.model";
 import { TableModel, TableStatus } from "../model/table.model";
+import { BranchStatus } from "../types/branchTypes";
 import { TableOccupancyStatus } from "../types/platformTypes";
 import { UserRole } from "../types/userType";
 import { AppError } from "../utils/AppError";
+import { assertRestaurantPlatformOperationalService } from "./restaurant.service";
 import { assertRestaurantOperationalSubscriptionAccessService } from "./subscription.service";
 
 type CreateTablePayload = {
@@ -55,6 +57,7 @@ const assertTableAccess = (
 
   if (
     [UserRole.BRANCH_OWNER, UserRole.STAFF].includes(actor.role) &&
+    (!actor.restroId || actor.restroId.toString() === restaurantId) &&
     (actor.branchIds ?? []).some((id) => id.toString() === branchId)
   ) {
     return;
@@ -318,7 +321,7 @@ export const getQrContextService = async (publicQrId: string) => {
       .lean(),
   ]);
 
-  if (!branch) {
+  if (!branch || branch.status === BranchStatus.DISABLED) {
     throw new AppError("Branch not found.", 404);
   }
 
@@ -326,6 +329,7 @@ export const getQrContextService = async (publicQrId: string) => {
     throw new AppError("Restaurant not available.", 404);
   }
 
+  await assertRestaurantPlatformOperationalService(restaurant._id);
   await assertRestaurantOperationalSubscriptionAccessService(restaurant._id);
 
   const menuVersion = menus.reduce((latestVersion, menu) => {

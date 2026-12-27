@@ -105,6 +105,10 @@ const PaymentSnapshotSchema = new Schema(
     cashConfirmedAt: {
       type: Date,
     },
+    readyForSettlement: {
+      type: Boolean,
+      default: false,
+    },
   },
   { _id: false },
 );

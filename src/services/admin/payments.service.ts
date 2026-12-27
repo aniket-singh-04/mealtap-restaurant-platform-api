@@ -181,48 +181,50 @@ export const refundAdminPaymentService = async (
   const session = await mongoose.startSession();
   let refundId = "";
 
-  await session.withTransaction(async () => {
-    const attempt = await PaymentAttemptModel.findById(paymentAttemptId).session(session);
-    if (!attempt) {
-      throw new AppError("Payment attempt not found", 404);
-    }
+  try {
+    await session.withTransaction(async () => {
+      const attempt = await PaymentAttemptModel.findById(paymentAttemptId).session(session);
+      if (!attempt) {
+        throw new AppError("Payment attempt not found", 404);
+      }
 
-    if (attempt.status !== PaymentAttemptStatus.CAPTURED) {
-      throw new AppError("Only captured payment attempts can be refunded manually", 400);
-    }
+      if (attempt.status !== PaymentAttemptStatus.CAPTURED) {
+        throw new AppError("Only captured payment attempts can be refunded manually", 400);
+      }
 
-    const refund = await createOrGetRefundRecordService({
-      paymentAttemptId,
-      actorType: "admin",
-      idempotencyKey: input.idempotencyKey,
-      reason: input.reason.trim(),
-      session,
-    });
-    if (!refund) {
-      throw new AppError("Refund record could not be created", 500);
-    }
+      const refund = await createOrGetRefundRecordService({
+        paymentAttemptId,
+        actorType: "admin",
+        idempotencyKey: input.idempotencyKey,
+        reason: input.reason.trim(),
+        session,
+      });
+      if (!refund) {
+        throw new AppError("Refund record could not be created", 500);
+      }
 
-    refundId = refund._id.toString();
+      refundId = refund._id.toString();
 
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType: AdminActionType.PAYMENT_MANUAL_REFUND,
-        targetType: "PAYMENT",
-        targetId: attempt._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          refundId,
-          reason: input.reason.trim(),
-          idempotencyKey: input.idempotencyKey,
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType: AdminActionType.PAYMENT_MANUAL_REFUND,
+          targetType: "PAYMENT",
+          targetId: attempt._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            refundId,
+            reason: input.reason.trim(),
+            idempotencyKey: input.idempotencyKey,
+          },
         },
-      },
-      session,
-    );
-  });
-
-  session.endSession();
+        session,
+      );
+    });
+  } finally {
+    await session.endSession();
+  }
 
   const refund = await processRefundByIdService(refundId);
   if (!refund) {

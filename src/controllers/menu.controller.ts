@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { UserRole } from "../types/userType";
 import { asyncHandler } from "../utils/asyncHandler";
 import {
   createMenuUploadUrlService,
@@ -27,7 +28,10 @@ export const menuView = asyncHandler(
     const menuList = await viewMenuService({
       ...(resolvedRestaurantId ? { restaurantId: resolvedRestaurantId } : {}),
       ...(branchId ? { branchId } : {}),
-      accessibleBranchIds: req.user?.branchIds ?? [],
+      accessibleBranchIds:
+        req.user?.role === UserRole.BRANCH_OWNER || req.user?.role === UserRole.STAFF
+          ? req.user.branchIds ?? []
+          : [],
     });
 
     res.status(200).json({

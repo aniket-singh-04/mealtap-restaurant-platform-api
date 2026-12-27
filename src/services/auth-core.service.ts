@@ -149,7 +149,6 @@ const createOtpChallenge = async (input: {
   metadata?: Record<string, unknown>;
 }) => {
   const otp = buildOtpCode();
-  console.log(otp)
   await OtpChallengeModel.deleteMany({
     email: input.email,
     purpose: input.purpose,
@@ -177,6 +176,33 @@ const consumeOtpChallenge = async (input: {
   otp: string;
   purpose: "REGISTER" | "LOGIN" | "PASSWORD_CHANGE";
 }) => {
+  if (!Types.ObjectId.isValid(input.challengeId)) {
+    throw new AppError("Invalid challengeId", 400);
+  }
+
+  const now = new Date();
+  const codeHash = sha256(input.otp.trim());
+
+  const consumedChallenge = await OtpChallengeModel.findOneAndUpdate(
+    {
+      _id: input.challengeId,
+      purpose: input.purpose,
+      consumedAt: null,
+      expiresAt: { $gt: now },
+      codeHash,
+      attempts: { $lt: 5 },
+    },
+    {
+      $set: { consumedAt: now },
+      $inc: { attempts: 1 },
+    },
+    { new: true },
+  );
+
+  if (consumedChallenge) {
+    return consumedChallenge;
+  }
+
   const challenge = await OtpChallengeModel.findById(input.challengeId);
 
   if (!challenge || challenge.purpose !== input.purpose) {
@@ -191,21 +217,28 @@ const consumeOtpChallenge = async (input: {
     throw new AppError("OTP has expired", 400);
   }
 
-  if ((challenge.attempts ?? 0) >= (challenge.maxAttempts ?? 5)) {
+  const maxAttempts = challenge.maxAttempts ?? 5;
+  if ((challenge.attempts ?? 0) >= maxAttempts) {
     throw new AppError("Too many invalid OTP attempts. Request a new code.", 429);
   }
 
-  challenge.attempts = (challenge.attempts ?? 0) + 1;
+  const incremented = await OtpChallengeModel.findOneAndUpdate(
+    {
+      _id: challenge._id,
+      consumedAt: null,
+      attempts: { $lt: maxAttempts },
+    },
+    {
+      $inc: { attempts: 1 },
+    },
+    { new: true },
+  );
 
-  if (challenge.codeHash !== sha256(input.otp.trim())) {
-    await challenge.save();
-    throw new AppError("Invalid OTP", 400);
+  if (!incremented || (incremented.attempts ?? 0) > maxAttempts) {
+    throw new AppError("Too many invalid OTP attempts. Request a new code.", 429);
   }
 
-  challenge.consumedAt = new Date();
-  await challenge.save();
-
-  return challenge;
+  throw new AppError("Invalid OTP", 400);
 };
 
 const buildAccessPayload = (user: {
@@ -394,6 +427,23 @@ const createSessionPair = async (req: Request, user: {
   restroId?: Types.ObjectId;
   branchIds?: Types.ObjectId[] | null;
 }) => {
+  const activeSessions = await Session.find({
+    userId: user._id,
+    revokedAt: null,
+  }).sort({ createdAt: 1 });
+
+  if (activeSessions.length >= 5) {
+    const excessSessionIds = activeSessions
+      .slice(0, activeSessions.length - 4)
+      .map((s) => s._id);
+    if (excessSessionIds.length > 0) {
+      await Session.updateMany(
+        { _id: { $in: excessSessionIds } },
+        { $set: { revokedAt: new Date() } },
+      );
+    }
+  }
+
   const jti = randomUUID();
   const expiresAt = getExpiryDate(ENV.REFRESH_TOKEN_TTL_DAYS);
   const session = await Session.create({
@@ -532,17 +582,6 @@ export const loginService = async (
     throw new AppError("Invalid credentials", 401);
   }
 
-  const activeSessions = await Session.find({
-    userId: user._id,
-    revokedAt: null,
-  }).sort({ createdAt: 1 });
-
-  if (activeSessions.length >= 5) {
-    await Session.findByIdAndUpdate(activeSessions[0]?._id, { revokedAt: new Date() });
-  }
-
-  user.lastLoginAt = new Date();
-  await user.save();
   return {
     ...(await (async () => {
       const { challenge, otp } = await createOtpChallenge({
@@ -615,7 +654,9 @@ export const verifyRegistrationOtpService = async (
     status: UserStatus.ACTIVE,
   });
 
-  await requestEmailVerificationService(user._id.toString());
+  await requestEmailVerificationService(user._id.toString()).catch((error) => {
+    console.error("Failed to send post-registration verification email:", error);
+  });
 
   const sessionPair = await createSessionPair(req, user);
 
@@ -656,6 +697,9 @@ export const verifyLoginOtpService = async (
     throw new AppError("Account is disabled", 403);
   }
 
+  user.lastLoginAt = new Date();
+  await user.save();
+
   const sessionPair = await createSessionPair(req, user);
 
   return {
@@ -668,10 +712,10 @@ export const refreshSessionService = async (refreshToken: string) => {
   const decoded = verifyRefreshToken(refreshToken);
 
   const session = await Session.findById(decoded.sessionId);
-  if (!session || session.revokedAt || session.jti !== decoded.jti) {
+  if (!session || session.revokedAt) {
     throw new AppError("Session expired", 401);
   }
-  if (session.refreshTokenHash !== sha256(refreshToken)) {
+  if (session.jti !== decoded.jti || session.refreshTokenHash !== sha256(refreshToken)) {
     session.revokedAt = new Date();
     await session.save();
     throw new AppError("Session invalidated", 401);
@@ -717,6 +761,13 @@ export const refreshSessionService = async (refreshToken: string) => {
 
 export const authMeService = async (accessToken: string) => {
   const decoded = verifyAccessToken(accessToken);
+  const session = await Session.findById(decoded.sessionId)
+    .select("revokedAt expiresAt")
+    .lean();
+  if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("Unauthorized", 401);
+  }
+
   const user = await UserModel.findById(decoded.userId)
     .select("-password")
     .populate({ path: "branchIds", select: "name _id" });
@@ -818,13 +869,6 @@ export const confirmEmailVerificationService = async (userId: string, token: str
     throw new AppError("Verification token is invalid or expired", 400);
   }
 
-  verification.consumedAt = new Date();
-  await verification.save();
-  const user = await loadUserForAuthPayload(userId);
-  if (!user) {
-    throw new AppError("User not found", 404);
-  }
-
   const purpose = verification.get("purpose") as
     | "EMAIL_VERIFICATION"
     | "ACCOUNT_UPDATE"
@@ -832,6 +876,11 @@ export const confirmEmailVerificationService = async (userId: string, token: str
 
   if (purpose === "PASSWORD_RESET") {
     throw new AppError("Use the reset-password flow to apply this token", 400);
+  }
+
+  const user = await loadUserForAuthPayload(userId);
+  if (!user) {
+    throw new AppError("User not found", 404);
   }
 
   if (purpose === "ACCOUNT_UPDATE") {
@@ -843,6 +892,15 @@ export const confirmEmailVerificationService = async (userId: string, token: str
     }
     if (nextPhone && nextPhone !== (user.phone ?? "")) {
       await assertUniqueUserPhone(nextPhone, userId);
+    }
+
+    const consumed = await EmailVerificationTokenModel.findOneAndUpdate(
+      { _id: verification._id, consumedAt: null },
+      { $set: { consumedAt: new Date() } },
+      { new: true },
+    );
+    if (!consumed) {
+      throw new AppError("Verification token is invalid or expired", 400);
     }
 
     if (verification.get("pendingName")) {
@@ -866,6 +924,15 @@ export const confirmEmailVerificationService = async (userId: string, token: str
       user: await serializeUser(user),
       action: "ACCOUNT_UPDATE",
     };
+  }
+
+  const consumed = await EmailVerificationTokenModel.findOneAndUpdate(
+    { _id: verification._id, consumedAt: null },
+    { $set: { consumedAt: new Date() } },
+    { new: true },
+  );
+  if (!consumed) {
+    throw new AppError("Verification token is invalid or expired", 400);
   }
 
   user.emailVerifiedAt = new Date();
@@ -894,8 +961,16 @@ export const requestPasswordResetService = async (payload: {
     ...(phone ? { phone } : {}),
   });
 
-  if (!user) {
-    throw new AppError("We could not find an account for the provided details", 404);
+  if (
+    !user ||
+    !user.isActive ||
+    user.status === UserStatus.DISABLED ||
+    user.deletedAt ||
+    user.blockedAt
+  ) {
+    return {
+      message: "If an active account matches the provided details, we sent a password reset link.",
+    };
   }
 
   await sendVerificationEmail({
@@ -907,8 +982,7 @@ export const requestPasswordResetService = async (payload: {
   });
 
   return {
-    message: `We sent a password reset link to ${maskEmail(user.email)}.`,
-    maskedEmail: maskEmail(user.email),
+    message: "If an active account matches the provided details, we sent a password reset link.",
   };
 };
 
@@ -925,14 +999,23 @@ export const resetPasswordWithTokenService = async (input: {
     throw new AppError("Password must be at least 6 characters", 400);
   }
 
-  const verification = await EmailVerificationTokenModel.findOne({
-    userId: input.userId,
-    tokenHash: sha256(input.token),
-    consumedAt: null,
-    purpose: "PASSWORD_RESET",
-  });
+  const passwordHash = await bcrypt.hash(input.password, 12);
 
-  if (!verification || verification.expiresAt.getTime() <= Date.now()) {
+  const verification = await EmailVerificationTokenModel.findOneAndUpdate(
+    {
+      userId: input.userId,
+      tokenHash: sha256(input.token),
+      consumedAt: null,
+      purpose: "PASSWORD_RESET",
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $set: { consumedAt: new Date() },
+    },
+    { new: true },
+  );
+
+  if (!verification) {
     throw new AppError("Reset token is invalid or expired", 400);
   }
 
@@ -941,11 +1024,8 @@ export const resetPasswordWithTokenService = async (input: {
     throw new AppError("User not found", 404);
   }
 
-  user.password = await bcrypt.hash(input.password, 12);
+  user.password = passwordHash;
   await user.save();
-
-  verification.consumedAt = new Date();
-  await verification.save();
 
   await Session.updateMany(
     {
@@ -1023,6 +1103,16 @@ export const confirmPasswordChangeOtpService = async (input: {
 
   user.password = await bcrypt.hash(input.newPassword, 12);
   await user.save();
+
+  await Session.updateMany(
+    {
+      userId: user._id,
+      revokedAt: null,
+    },
+    {
+      $set: { revokedAt: new Date() },
+    },
+  );
 
   return {
     message: "Password updated successfully.",

@@ -1,5 +1,5 @@
-import { Types } from "mongoose";
-import { TableStatus } from "../model/table.model";
+import mongoose, { Types } from "mongoose";
+import { TableModel, TableStatus } from "../model/table.model";
 import { enqueueBackgroundJob } from "../repositories/background-job.repository";
 import {
   findActiveOrderTable,
@@ -13,30 +13,56 @@ const TABLE_COOLDOWN_MS = 20 * 60 * 1000;
 export const occupyTableForOrderService = async (input: {
   tableId: string;
   orderId: string;
+  session?: mongoose.ClientSession;
 }) => {
-  const table = await findTableByIdForLifecycle(input.tableId);
-  if (!table) {
+  const orderObjectId = new Types.ObjectId(input.orderId);
+  const table = await TableModel.findOneAndUpdate(
+    {
+      _id: input.tableId,
+      status: TableStatus.ACTIVE,
+      $or: [
+        { occupancyStatus: TableOccupancyStatus.FREE },
+        { occupancyStatus: { $exists: false } },
+        { occupancyStatus: null },
+        {
+          occupancyStatus: TableOccupancyStatus.OCCUPIED,
+          activeOrderId: orderObjectId,
+        },
+      ],
+    },
+    {
+      $set: {
+        occupancyStatus: TableOccupancyStatus.OCCUPIED,
+        activeOrderId: orderObjectId,
+        occupiedAt: new Date(),
+      },
+      $unset: {
+        cooldownEndsAt: "",
+      },
+      $inc: {
+        occupancyVersion: 1,
+      },
+    },
+    {
+      new: true,
+      session: input.session,
+    },
+  );
+
+  if (table) {
+    return table;
+  }
+
+  const existing = await TableModel.findById(input.tableId)
+    .session(input.session ?? null)
+    .lean();
+  if (!existing) {
     throw new AppError("Table not found", 404);
   }
-
-  if (table.status !== TableStatus.ACTIVE) {
+  if (existing.status !== TableStatus.ACTIVE) {
     throw new AppError("Table not available", 400);
   }
-
-  if (
-    table.occupancyStatus === TableOccupancyStatus.OCCUPIED &&
-    table.activeOrderId?.toString() !== input.orderId
-  ) {
-    throw new AppError("Table is currently occupied", 409);
-  }
-
-  table.occupancyStatus = TableOccupancyStatus.OCCUPIED;
-  table.activeOrderId = new Types.ObjectId(input.orderId);
-  table.occupiedAt = new Date();
-  table.cooldownEndsAt = undefined;
-  table.occupancyVersion = (table.occupancyVersion ?? 0) + 1;
-  await table.save();
-  return table;
+  throw new AppError("Table is currently occupied", 409);
 };
 
 export const moveTableToCooldownService = async (input: {
@@ -74,29 +100,49 @@ export const moveTableToCooldownService = async (input: {
 export const freeTableService = async (input: {
   tableId: string;
   orderId?: string;
+  occupancyVersion?: number;
 }) => {
-  const table = await findTableByIdForLifecycle(input.tableId);
-  if (!table) {
-    return null;
+  const filter: Record<string, unknown> = {
+    _id: input.tableId,
+  };
+
+  if (input.occupancyVersion !== undefined) {
+    filter.occupancyVersion = input.occupancyVersion;
   }
 
-  if (
-    input.orderId &&
-    table.activeOrderId &&
-    table.activeOrderId.toString() !== input.orderId &&
-    table.occupancyStatus === TableOccupancyStatus.OCCUPIED
-  ) {
-    return table;
+  if (input.orderId) {
+    filter.$or = [
+      { occupancyStatus: { $ne: TableOccupancyStatus.OCCUPIED } },
+      { activeOrderId: new Types.ObjectId(input.orderId) },
+      { activeOrderId: { $exists: false } },
+      { activeOrderId: null },
+    ];
   }
 
-  table.occupancyStatus = TableOccupancyStatus.FREE;
-  table.activeOrderId = undefined;
-  table.cooldownEndsAt = undefined;
-  table.occupiedAt = undefined;
-  table.lastReleasedAt = new Date();
-  table.occupancyVersion = (table.occupancyVersion ?? 0) + 1;
-  await table.save();
-  return table;
+  const updated = await TableModel.findOneAndUpdate(
+    filter,
+    {
+      $set: {
+        occupancyStatus: TableOccupancyStatus.FREE,
+        lastReleasedAt: new Date(),
+      },
+      $unset: {
+        activeOrderId: "",
+        cooldownEndsAt: "",
+        occupiedAt: "",
+      },
+      $inc: {
+        occupancyVersion: 1,
+      },
+    },
+    { new: true },
+  );
+
+  if (updated) {
+    return updated;
+  }
+
+  return findTableByIdForLifecycle(input.tableId);
 };
 
 export const releaseTableForCompletedOrderService = async (orderId: string) => {
@@ -148,6 +194,9 @@ export const processTableAutoReleaseJobService = async (payload: {
     return { released: false, skipped: true };
   }
 
-  await freeTableService({ tableId: table._id.toString() });
+  await freeTableService({
+    tableId: table._id.toString(),
+    occupancyVersion: table.occupancyVersion ?? 0,
+  });
   return { released: true, skipped: false };
 };

@@ -5,7 +5,7 @@ import { BranchModel } from "../model/branch.model";
 import { EmailVerificationTokenModel } from "../model/emailVerificationToken.model";
 import { UserModel } from "../model/user.model";
 import type { IBranchOwner, IStaffId } from "../types/branchTypes";
-import { UserRole } from "../types/userType";
+import { UserRole, UserStatus } from "../types/userType";
 import { AppError } from "../utils/AppError";
 import {
   buildActionEmailTemplate,
@@ -445,7 +445,11 @@ export const syncBranchAssignmentsForRestaurant = async (restaurantId: string) =
     UserModel.find({
       restroId: restaurantObjectId,
       role: { $in: MANAGED_ROLES },
-    }),
+      isActive: true,
+      deletedAt: null,
+      blockedAt: null,
+      status: { $ne: UserStatus.DISABLED },
+    }).sort({ createdAt: 1 }),
     BranchModel.find({ restaurantId: restaurantObjectId }),
   ]);
 
@@ -484,20 +488,24 @@ export const syncBranchAssignmentsForRestaurant = async (restaurantId: string) =
 
   for (const branch of branches) {
     const branchId = branch._id.toString();
-    branch.set("branchOwner", ownersByBranch.get(branchId) ?? undefined);
-    branch.set("branchStaffId", staffByBranch.get(branchId) ?? []);
+    const branchOwner = ownersByBranch.get(branchId);
+    const branchStaff = staffByBranch.get(branchId) ?? [];
+    branch.set("branchOwner", branchOwner ?? undefined);
+    branch.set("branchStaffId", branchStaff);
+    branch.set("ownerUserIds", branchOwner ? [branchOwner.ownerId] : []);
+    branch.set("staffUserIds", branchStaff.map((member) => member.staffId));
     await branch.save();
   }
 };
 
 export const listManagedUsersByRestaurantService = async (
   req: Request,
-  restaurantId: string,
+  restaurantId?: string,
 ) => {
-  assertRestaurantAccess(req, restaurantId);
+  const resolvedRestaurantId = getManagedRestaurantId(req, restaurantId);
 
   const users = await UserModel.find({
-    restroId: getRestaurantObjectId(restaurantId),
+    restroId: getRestaurantObjectId(resolvedRestaurantId),
     role: { $in: MANAGED_ROLES },
   }).sort({ createdAt: -1 });
 
@@ -599,10 +607,6 @@ export const updateManagedUserService = async (
     updateData.password = await bcrypt.hash(payload.password, 12);
   }
 
-  if (nextRole === UserRole.BRANCH_OWNER) {
-    await clearOwnerConflicts(userId, nextBranchIds);
-  }
-
   const updatedUser = await UserModel.findByIdAndUpdate(userId, updateData, {
     new: true,
     runValidators: true,
@@ -610,6 +614,10 @@ export const updateManagedUserService = async (
 
   if (!updatedUser) {
     throw new AppError("User not found", 404);
+  }
+
+  if (nextRole === UserRole.BRANCH_OWNER) {
+    await clearOwnerConflicts(userId, nextBranchIds);
   }
 
   await syncBranchAssignmentsForRestaurant(restaurantId);

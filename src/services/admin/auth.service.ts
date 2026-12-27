@@ -213,11 +213,11 @@ export const adminRefreshSessionService = async (req: Request, refreshToken: str
   const decoded = verifyAdminRefreshToken(refreshToken);
   const session = await AdminSessionModel.findById(decoded.sessionId);
 
-  if (!session || session.revokedAt || session.jti !== decoded.jti) {
+  if (!session || session.revokedAt) {
     throw new AppError("Admin session expired", 401);
   }
 
-  if (session.refreshTokenHash !== sha256(refreshToken)) {
+  if (session.jti !== decoded.jti || session.refreshTokenHash !== sha256(refreshToken)) {
     session.revokedAt = new Date();
     await session.save();
     throw new AppError("Admin session invalidated", 401);
@@ -267,6 +267,13 @@ export const adminRefreshSessionService = async (req: Request, refreshToken: str
 
 export const adminMeService = async (accessToken: string) => {
   const decoded = verifyAdminAccessToken(accessToken);
+  const session = await AdminSessionModel.findById(decoded.sessionId)
+    .select("revokedAt expiresAt")
+    .lean();
+  if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("Unauthorized", 401);
+  }
+
   const admin = await AdminModel.findById(decoded.adminId);
 
   if (!admin || !admin.isActive) {

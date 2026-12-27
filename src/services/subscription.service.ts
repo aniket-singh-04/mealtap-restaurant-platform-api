@@ -226,6 +226,13 @@ export const computeSubscriptionAccessStatus = (subscription: any, now = new Dat
     return SubscriptionAccessStatus.PENDING;
   }
 
+  if (
+    subscription.status === SubscriptionStatus.CANCELLED ||
+    subscription.status === SubscriptionStatus.FAILED
+  ) {
+    return SubscriptionAccessStatus.BLOCKED;
+  }
+
   const expiryDate = getEffectiveExpiryDate(subscription);
   if (expiryDate && new Date(expiryDate).getTime() > now.getTime()) {
     return SubscriptionAccessStatus.ACTIVE;
@@ -245,7 +252,13 @@ const syncSubscriptionState = (subscription: any, now = new Date()) => {
   const expiryDate = getEffectiveExpiryDate(subscription);
   const expiryTime = expiryDate ? new Date(expiryDate).getTime() : null;
 
-  if (expiryTime && expiryTime <= now.getTime() && !subscription.graceStartsAt) {
+  if (
+    expiryTime &&
+    expiryTime <= now.getTime() &&
+    !subscription.graceStartsAt &&
+    subscription.status !== SubscriptionStatus.CANCELLED &&
+    subscription.status !== SubscriptionStatus.FAILED
+  ) {
     subscription.graceStartsAt = new Date(expiryTime);
     subscription.graceEndsAt = new Date(expiryTime + GRACE_MS);
   }
@@ -640,7 +653,11 @@ const ensureProviderPlanId = async (plan: any) => {
 export const ensureSubscriptionPlansSeededService = async () => {
   await Promise.all(
     DEFAULT_PLANS.map((plan) =>
-      SubscriptionPlanModel.updateOne({ code: plan.code }, { $set: plan }, { upsert: true }),
+      SubscriptionPlanModel.updateOne(
+        { code: plan.code },
+        { $setOnInsert: plan },
+        { upsert: true },
+      ),
     ),
   );
 
@@ -836,6 +853,10 @@ export const initiateRestaurantSubscriptionService = async (
   actor: Express.AuthUser | undefined,
   planId: string,
 ) => {
+  if (!Types.ObjectId.isValid(planId)) {
+    throw new AppError("Invalid planId", 400);
+  }
+
   const scope = assertSubscriptionAccess(actor);
   await ensureSubscriptionPlansSeededService();
 
@@ -880,34 +901,36 @@ export const initiateRestaurantSubscriptionService = async (
   const session = await mongoose.startSession();
   let subscription: any = null;
 
-  await session.withTransaction(async () => {
-    // Clear abandoned checkouts; existing access is superseded only after payment succeeds.
-    await expireSupersededSubscriptions(scope.restaurantId, session, {
-      includeGrace: false,
+  try {
+    await session.withTransaction(async () => {
+      // Clear abandoned checkouts; existing access is superseded only after payment succeeds.
+      await expireSupersededSubscriptions(scope.restaurantId, session, {
+        includeGrace: false,
+      });
+
+      const createdRecords = await RestaurantSubscriptionModel.create(
+        [
+          {
+            restaurantId: scope.restaurantId,
+            ownerUserId: scope.ownerUserId,
+            planId: plan._id,
+            kind: SubscriptionKind.PAID,
+            subscriptionId: providerSubscription.id,
+            status: SubscriptionStatus.PENDING,
+            paymentStatus: SubscriptionPaymentStatus.PENDING,
+            accessStatus: SubscriptionAccessStatus.PENDING,
+            providerPayload: providerSubscription,
+            planSnapshot: buildPlanSnapshot(plan),
+          },
+        ],
+        { session },
+      );
+
+      subscription = createdRecords[0];
     });
-
-    const createdRecords = await RestaurantSubscriptionModel.create(
-      [
-        {
-          restaurantId: scope.restaurantId,
-          ownerUserId: scope.ownerUserId,
-          planId: plan._id,
-          kind: SubscriptionKind.PAID,
-          subscriptionId: providerSubscription.id,
-          status: SubscriptionStatus.PENDING,
-          paymentStatus: SubscriptionPaymentStatus.PENDING,
-          accessStatus: SubscriptionAccessStatus.PENDING,
-          providerPayload: providerSubscription,
-          planSnapshot: buildPlanSnapshot(plan),
-        },
-      ],
-      { session },
-    );
-
-    subscription = createdRecords[0];
-  });
-
-  session.endSession();
+  } finally {
+    await session.endSession();
+  }
 
   return buildInitiateResponse({
     action: "CHECKOUT_REQUIRED",
@@ -972,6 +995,13 @@ export const verifyRestaurantSubscriptionService = async (input: {
     subscription.status === SubscriptionStatus.ACTIVE
   ) {
     if (subscription.razorpayPaymentId === input.paymentId) {
+      return serializeSubscription(subscription);
+    }
+
+    if (!subscription.razorpayPaymentId) {
+      subscription.razorpayPaymentId = input.paymentId;
+      subscription.razorpaySignature = input.signature;
+      await subscription.save();
       return serializeSubscription(subscription);
     }
 
@@ -1208,7 +1238,9 @@ export const handleSubscriptionWebhookService = async (input: {
   const subscriptionEntity = input.payload?.payload?.subscription?.entity;
   const paymentEntity = input.payload?.payload?.payment?.entity;
   const subscriptionId = subscriptionEntity?.id ?? paymentEntity?.subscription_id;
-  const eventId = input.eventId ?? `${event}:${subscriptionId ?? buildWebhookKey(input.rawBody)}`;
+  const eventId =
+    input.eventId ??
+    `${event ?? "unknown"}:${subscriptionId ?? "unknown"}:${paymentEntity?.id ?? buildWebhookKey(input.rawBody)}`;
   const shouldProcess = await recordWebhook(eventId, event, subscriptionId, input.rawBody);
 
   if (!shouldProcess) {
@@ -1246,16 +1278,18 @@ export const handleSubscriptionWebhookService = async (input: {
     }
 
     if (event === "subscription.activated" || event === "subscription.charged") {
-      await applyScheduledPlanChangeIfReady(subscription, subscriptionEntity);
-      syncProviderBillingFields(subscription, subscriptionEntity);
-      subscription.kind = SubscriptionKind.PAID;
-      subscription.status = SubscriptionStatus.ACTIVE;
-      subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
-      subscription.razorpayPaymentId = subscription.razorpayPaymentId ?? paymentEntity?.id;
-      subscription.activatedAt = subscription.activatedAt ?? new Date();
-      subscription.graceStartsAt = undefined;
-      subscription.graceEndsAt = undefined;
-      subscription.accessStatus = SubscriptionAccessStatus.ACTIVE;
+      if (subscription.status !== SubscriptionStatus.CANCELLED) {
+        await applyScheduledPlanChangeIfReady(subscription, subscriptionEntity);
+        syncProviderBillingFields(subscription, subscriptionEntity);
+        subscription.kind = SubscriptionKind.PAID;
+        subscription.status = SubscriptionStatus.ACTIVE;
+        subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
+        subscription.razorpayPaymentId = subscription.razorpayPaymentId ?? paymentEntity?.id;
+        subscription.activatedAt = subscription.activatedAt ?? new Date();
+        subscription.graceStartsAt = undefined;
+        subscription.graceEndsAt = undefined;
+        subscription.accessStatus = SubscriptionAccessStatus.ACTIVE;
+      }
     }
 
     if (event === "subscription.pending") {
@@ -1272,6 +1306,8 @@ export const handleSubscriptionWebhookService = async (input: {
       subscription.cancelledAt = toProviderDate(subscriptionEntity?.ended_at) ?? new Date();
       subscription.expiryDate = subscription.cancelledAt;
       subscription.currentPeriodEnd = subscription.cancelledAt;
+      subscription.graceStartsAt = undefined;
+      subscription.graceEndsAt = undefined;
     }
 
     if (event === "subscription.completed") {
@@ -1303,6 +1339,8 @@ export const handleSubscriptionWebhookService = async (input: {
       subscription.status = SubscriptionStatus.ACTIVE;
       subscription.paymentStatus = SubscriptionPaymentStatus.CAPTURED;
       subscription.cancelledAt = undefined;
+      subscription.graceStartsAt = undefined;
+      subscription.graceEndsAt = undefined;
     }
 
     if (event === "payment.failed") {
@@ -1315,7 +1353,11 @@ export const handleSubscriptionWebhookService = async (input: {
     syncSubscriptionState(subscription);
     await subscription.save();
 
-    if (event === "subscription.activated" || event === "subscription.charged") {
+    if (
+      event === "subscription.activated" ||
+      event === "subscription.charged" ||
+      event === "subscription.resumed"
+    ) {
       await expireSupersededSubscriptions(subscription.restaurantId, undefined, {
         excludeSubscriptionId: subscription._id,
         includeActive: true,
@@ -1348,45 +1390,64 @@ export const processSubscriptionLifecycleJobsService = async () => {
     },
   );
 
-  const subscriptions = await RestaurantSubscriptionModel.find({
-    status: {
-      $in: [
-        SubscriptionStatus.ACTIVE,
-        SubscriptionStatus.EXPIRED,
-        SubscriptionStatus.PENDING,
-        SubscriptionStatus.CANCELLED,
-      ],
-    },
-  }).limit(100);
-
+  let checked = 0;
   let updated = 0;
   let reminded = 0;
+  let lastId: Types.ObjectId | null = null;
 
-  for (const subscription of subscriptions) {
-    const expiryDate = getEffectiveExpiryDate(subscription);
-    if (
-      expiryDate &&
-      new Date(expiryDate).getTime() > now.getTime() &&
-      new Date(expiryDate).getTime() - now.getTime() <= REMINDER_MS &&
-      !subscription.lastReminderSentAt
-    ) {
-      const reminderSent = await sendRenewalReminder(subscription).catch(() => false);
-      if (reminderSent) {
-        subscription.lastReminderSentAt = now;
-        subscription.lastReminderType = "EXPIRY_REMINDER";
-        reminded += 1;
+  // Cursor-based pagination ensures subscriptions beyond the first batch are not starved.
+  while (true) {
+    const subscriptions = await RestaurantSubscriptionModel.find({
+      ...(lastId ? { _id: { $gt: lastId } } : {}),
+      status: {
+        $in: [
+          SubscriptionStatus.ACTIVE,
+          SubscriptionStatus.EXPIRED,
+          SubscriptionStatus.PENDING,
+          SubscriptionStatus.CANCELLED,
+        ],
+      },
+    })
+      .sort({ _id: 1 })
+      .limit(100);
+
+    if (!subscriptions.length) {
+      break;
+    }
+
+    checked += subscriptions.length;
+    lastId = subscriptions[subscriptions.length - 1]?._id ?? null;
+
+    for (const subscription of subscriptions) {
+      const expiryDate = getEffectiveExpiryDate(subscription);
+      if (
+        expiryDate &&
+        new Date(expiryDate).getTime() > now.getTime() &&
+        new Date(expiryDate).getTime() - now.getTime() <= REMINDER_MS &&
+        !subscription.lastReminderSentAt
+      ) {
+        const reminderSent = await sendRenewalReminder(subscription).catch(() => false);
+        if (reminderSent) {
+          subscription.lastReminderSentAt = now;
+          subscription.lastReminderType = "EXPIRY_REMINDER";
+          reminded += 1;
+        }
+      }
+
+      syncSubscriptionState(subscription, now);
+      if (subscription.isModified()) {
+        await subscription.save();
+        updated += 1;
       }
     }
 
-    syncSubscriptionState(subscription, now);
-    if (subscription.isModified()) {
-      await subscription.save();
-      updated += 1;
+    if (subscriptions.length < 100) {
+      break;
     }
   }
 
   return {
-    checked: subscriptions.length,
+    checked,
     updated,
     reminded,
   };

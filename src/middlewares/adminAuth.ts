@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { AdminModel } from "../model/admin.model";
+import { AdminSessionModel } from "../model/adminSession.model";
 import { AdminActionStatus, AdminActionType, AdminRole } from "../types/admin.types";
 import { AppError } from "../utils/AppError";
 import { verifyAdminAccessToken } from "../services/admin/auth.service";
@@ -23,6 +24,13 @@ export const isAdmin = async (
     }
 
     const payload = verifyAdminAccessToken(token);
+    const session = await AdminSessionModel.findById(payload.sessionId)
+      .select("revokedAt expiresAt")
+      .lean();
+    if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+      return next(new AppError("Unauthorized", 401));
+    }
+
     const admin = await AdminModel.findById(payload.adminId);
 
     if (!admin || !admin.isActive) {

@@ -42,10 +42,15 @@ const assertValidUserId = (userId: string) => {
   return new Types.ObjectId(userId);
 };
 
-const assertOwnerDeletionAllowed = async (userId: Types.ObjectId) => {
+const assertOwnerDeletionAllowed = async (
+  userId: Types.ObjectId,
+  session?: mongoose.ClientSession,
+) => {
   const restaurants = await RestaurantModel.find({
     ownerUserIds: userId,
-  }).lean();
+  })
+    .session(session ?? null)
+    .lean();
 
   if (!restaurants.length) {
     return;
@@ -63,6 +68,7 @@ const assertOwnerDeletionAllowed = async (userId: Types.ObjectId) => {
       restaurantId: restaurant._id,
     })
       .sort({ createdAt: -1 })
+      .session(session ?? null)
       .lean();
 
     if (
@@ -135,59 +141,61 @@ export const updateAdminUserStatusService = async (
   const session = await mongoose.startSession();
   let updatedUser: any = null;
 
-  await session.withTransaction(async () => {
-    const user = await UserModel.findById(userObjectId).session(session);
-    if (!user) {
-      throw new AppError("User not found", 404);
-    }
+  try {
+    await session.withTransaction(async () => {
+      const user = await UserModel.findById(userObjectId).session(session);
+      if (!user) {
+        throw new AppError("User not found", 404);
+      }
 
-    if (user.deletedAt) {
-      throw new AppError("Deleted users cannot be updated", 400);
-    }
+      if (user.deletedAt) {
+        throw new AppError("Deleted users cannot be updated", 400);
+      }
 
-    const nextBlockedState = input.action === "BLOCK";
-    user.isActive = !nextBlockedState;
-    user.status = nextBlockedState ? UserStatus.DISABLED : UserStatus.ACTIVE;
-    user.blockedAt = nextBlockedState ? new Date() : null;
-    user.blockedByAdminId = nextBlockedState ? req.admin?._id ?? null : null;
-    user.blockReason = nextBlockedState ? input.reason.trim() : "";
+      const nextBlockedState = input.action === "BLOCK";
+      user.isActive = !nextBlockedState;
+      user.status = nextBlockedState ? UserStatus.DISABLED : UserStatus.ACTIVE;
+      user.blockedAt = nextBlockedState ? new Date() : null;
+      user.blockedByAdminId = nextBlockedState ? req.admin?._id ?? null : null;
+      user.blockReason = nextBlockedState ? input.reason.trim() : "";
 
-    await user.save({ session });
+      await user.save({ session });
 
-    await Session.updateMany(
-      {
-        userId: user._id,
-        revokedAt: null,
-      },
-      {
-        $set: { revokedAt: new Date() },
-      },
-      { session },
-    );
-
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType:
-          input.action === "BLOCK"
-            ? AdminActionType.USER_BLOCK
-            : AdminActionType.USER_UNBLOCK,
-        targetType: "USER",
-        targetId: user._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          reason: input.reason.trim(),
-          role: user.role,
+      await Session.updateMany(
+        {
+          userId: user._id,
+          revokedAt: null,
         },
-      },
-      session,
-    );
+        {
+          $set: { revokedAt: new Date() },
+        },
+        { session },
+      );
 
-    updatedUser = user;
-  });
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType:
+            input.action === "BLOCK"
+              ? AdminActionType.USER_BLOCK
+              : AdminActionType.USER_UNBLOCK,
+          targetType: "USER",
+          targetId: user._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            reason: input.reason.trim(),
+            role: user.role,
+          },
+        },
+        session,
+      );
 
-  session.endSession();
+      updatedUser = user;
+    });
+  } finally {
+    await session.endSession();
+  }
   return serializeAdminUser(updatedUser);
 };
 
@@ -200,58 +208,60 @@ export const softDeleteAdminUserService = async (
   const session = await mongoose.startSession();
   let deletedUser: any = null;
 
-  await session.withTransaction(async () => {
-    const user = await UserModel.findById(userObjectId).session(session);
-    if (!user) {
-      throw new AppError("User not found", 404);
-    }
+  try {
+    await session.withTransaction(async () => {
+      const user = await UserModel.findById(userObjectId).session(session);
+      if (!user) {
+        throw new AppError("User not found", 404);
+      }
 
-    if (user.deletedAt) {
-      throw new AppError("User is already deleted", 400);
-    }
+      if (user.deletedAt) {
+        throw new AppError("User is already deleted", 400);
+      }
 
-    if (user.role === UserRole.RESTRO_OWNER) {
-      await assertOwnerDeletionAllowed(user._id);
-    }
+      if (user.role === UserRole.RESTRO_OWNER) {
+        await assertOwnerDeletionAllowed(user._id, session);
+      }
 
-    user.deletedAt = new Date();
-    user.deletedByAdminId = req.admin?._id ?? null;
-    user.deletionReason = input.reason.trim();
-    user.isActive = false;
-    user.status = UserStatus.DISABLED;
+      user.deletedAt = new Date();
+      user.deletedByAdminId = req.admin?._id ?? null;
+      user.deletionReason = input.reason.trim();
+      user.isActive = false;
+      user.status = UserStatus.DISABLED;
 
-    await user.save({ session });
+      await user.save({ session });
 
-    await Session.updateMany(
-      {
-        userId: user._id,
-        revokedAt: null,
-      },
-      {
-        $set: { revokedAt: new Date() },
-      },
-      { session },
-    );
-
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType: AdminActionType.USER_SOFT_DELETE,
-        targetType: "USER",
-        targetId: user._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          reason: input.reason.trim(),
-          role: user.role,
+      await Session.updateMany(
+        {
+          userId: user._id,
+          revokedAt: null,
         },
-      },
-      session,
-    );
+        {
+          $set: { revokedAt: new Date() },
+        },
+        { session },
+      );
 
-    deletedUser = user;
-  });
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType: AdminActionType.USER_SOFT_DELETE,
+          targetType: "USER",
+          targetId: user._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            reason: input.reason.trim(),
+            role: user.role,
+          },
+        },
+        session,
+      );
 
-  session.endSession();
+      deletedUser = user;
+    });
+  } finally {
+    await session.endSession();
+  }
   return serializeAdminUser(deletedUser);
 };

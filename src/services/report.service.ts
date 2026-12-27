@@ -131,7 +131,7 @@ const aggregateReportMetrics = async (restaurantId: string, periodStart: Date, p
   const [payments, refunds] = await Promise.all([
     PaymentAttemptModel.find({
       orderId: { $in: orderIds },
-      status: { $in: ["CAPTURED", "REFUNDED"] },
+      status: "CAPTURED",
     }).lean(),
     RefundModel.find({
       orderId: { $in: orderIds },
@@ -233,9 +233,15 @@ export const queueReportGenerationService = async (input: {
   requestedBy?: string;
   forceRegenerate?: boolean;
 }) => {
+  const restaurantObjectId = toObjectId(input.restaurantId, "restaurantId");
+  const restaurantExists = await RestaurantModel.exists({ _id: restaurantObjectId });
+  if (!restaurantExists) {
+    throw new AppError("Restaurant not found", 404);
+  }
+
   const { periodStart, periodEnd } = buildReportWindow(input.periodType);
   let artifact = await upsertReportArtifact({
-    restaurantId: input.restaurantId,
+    restaurantId: restaurantObjectId,
     periodType: input.periodType,
     periodStart,
     periodEnd,
@@ -319,6 +325,7 @@ export const getOwnerReportByIdService = async (
   actor: Express.AuthUser | undefined,
   reportId: string,
 ) => {
+  toObjectId(reportId, "reportId");
   const artifact = await findReportArtifactById(reportId);
   if (!artifact) {
     throw new AppError("Report not found", 404);
@@ -333,6 +340,7 @@ export const getReportDownloadService = async (
   actor: Express.AuthUser | undefined,
   reportId: string,
 ) => {
+  toObjectId(reportId, "reportId");
   const artifact = await findReportArtifactById(reportId);
   if (!artifact) {
     throw new AppError("Report not found", 404);
@@ -375,6 +383,7 @@ export const listPlatformReportsService = async (input: {
 };
 
 export const getPlatformReportByIdService = async (reportId: string) => {
+  toObjectId(reportId, "reportId");
   const artifact = await findReportArtifactById(reportId);
   if (!artifact) {
     throw new AppError("Report not found", 404);
@@ -384,6 +393,7 @@ export const getPlatformReportByIdService = async (reportId: string) => {
 };
 
 export const getPlatformReportDownloadService = async (reportId: string) => {
+  toObjectId(reportId, "reportId");
   const artifact = await findReportArtifactById(reportId);
   if (!artifact) {
     throw new AppError("Report not found", 404);

@@ -1,5 +1,6 @@
 import { Types } from "mongoose";
 import { BranchModel } from "../model/branch.model";
+import { TableModel } from "../model/table.model";
 import { BranchStatus, type IBranch } from "../types/branchTypes";
 import { AppError } from "../utils/AppError";
 import { UserModel } from "../model/user.model";
@@ -89,7 +90,7 @@ export const createBranchService = async (req: Request, payload: IBranch) => {
         // geoLocation,
         openingHours,
         status,
-        tableCount: tableCount ?? 1,
+        tableCount: tableCount ?? 0,
         maxTableCount: maxTableCount ?? tableCount ?? 1,
     };
 
@@ -165,7 +166,8 @@ export const updateBranchService = async (
     if (data.status !== undefined) branch.status = data.status;
     if (data.tableCount !== undefined) branch.tableCount = data.tableCount;
     if (data.maxTableCount !== undefined) {
-        if (data.maxTableCount < branch.tableCount) {
+        const actualTableCount = await TableModel.countDocuments({ branchId: branchObjectId });
+        if (data.maxTableCount < Math.max(branch.tableCount, actualTableCount)) {
             throw new AppError("maxTableCount cannot be lower than the current table count", 400);
         }
         branch.maxTableCount = data.maxTableCount;
@@ -175,6 +177,47 @@ export const updateBranchService = async (
             open: data.openingHours.open,
             close: data.openingHours.close,
         };
+    }
+
+    let validatedOwner: any = null;
+    if (data.branchOwnerId) {
+        const ownerId = toObjectId(data.branchOwnerId, "branchOwnerId");
+        validatedOwner = await UserModel.findOne({
+            _id: ownerId,
+            restroId: branch.restaurantId,
+            role: { $in: [UserRole.BRANCH_OWNER, UserRole.STAFF] },
+        });
+
+        if (!validatedOwner) {
+            throw new AppError("Branch owner must belong to this restaurant", 400);
+        }
+    }
+
+    let validatedStaffObjectIds: Types.ObjectId[] | null = null;
+    if (data.staffIds !== undefined) {
+        const uniqueStaffIds = [...new Set(data.staffIds.filter(Boolean))];
+        const staffObjectIds = uniqueStaffIds.map((staffId) => toObjectId(staffId, "staffId"));
+
+        if (
+            data.branchOwnerId &&
+            uniqueStaffIds.includes(data.branchOwnerId)
+        ) {
+            throw new AppError("Owner cannot also be assigned as staff for the same branch", 400);
+        }
+
+        if (staffObjectIds.length) {
+            const staffUsers = await UserModel.find({
+                _id: { $in: staffObjectIds },
+                restroId: branch.restaurantId,
+                role: UserRole.STAFF,
+            });
+
+            if (staffUsers.length !== staffObjectIds.length) {
+                throw new AppError("All assigned staff must be active staff belonging to this restaurant", 400);
+            }
+        }
+
+        validatedStaffObjectIds = staffObjectIds;
     }
 
     await branch.save();
@@ -192,54 +235,23 @@ export const updateBranchService = async (
             },
         );
 
-        if (data.branchOwnerId) {
-            const ownerId = toObjectId(data.branchOwnerId, "branchOwnerId");
-            const owner = await UserModel.findOne({
-                _id: ownerId,
-                restroId: branch.restaurantId,
-                role: { $in: [UserRole.BRANCH_OWNER, UserRole.STAFF] },
-            });
-
-            if (!owner) {
-                throw new AppError("Branch owner must belong to this restaurant", 400);
-            }
-
-            owner.role = UserRole.BRANCH_OWNER;
-            owner.branchIds = Array.from(
-                new Set([...(owner.branchIds ?? []).map((id) => id.toString()), branchId]),
+        if (validatedOwner) {
+            validatedOwner.role = UserRole.BRANCH_OWNER;
+            validatedOwner.branchIds = Array.from(
+                new Set([...(validatedOwner.branchIds ?? []).map((id: Types.ObjectId) => id.toString()), branchId]),
             ).map((id) => new Types.ObjectId(id));
-            await owner.save();
+            await validatedOwner.save();
         }
     }
 
-    if (data.staffIds !== undefined) {
-        const uniqueStaffIds = [...new Set(data.staffIds.filter(Boolean))];
-        const staffObjectIds = uniqueStaffIds.map((staffId) => toObjectId(staffId, "staffId"));
-
-        if (
-            data.branchOwnerId &&
-            uniqueStaffIds.includes(data.branchOwnerId)
-        ) {
-            throw new AppError("Owner cannot also be assigned as staff for the same branch", 400);
-        }
-
-        if (staffObjectIds.length) {
-            const staffUsers = await UserModel.find({
-                _id: { $in: staffObjectIds },
-                restroId: branch.restaurantId,
-                role: { $in: [UserRole.BRANCH_OWNER, UserRole.STAFF] },
-            });
-
-            if (staffUsers.length !== staffObjectIds.length) {
-                throw new AppError("All assigned staff must belong to this restaurant", 400);
-            }
-
+    if (validatedStaffObjectIds !== null) {
+        if (validatedStaffObjectIds.length) {
             await UserModel.updateMany(
                 {
                     restroId: branch.restaurantId,
                     role: UserRole.STAFF,
                     branchIds: branch._id,
-                    _id: { $nin: staffObjectIds },
+                    _id: { $nin: validatedStaffObjectIds },
                 },
                 {
                     $pull: { branchIds: branch._id },
@@ -248,10 +260,9 @@ export const updateBranchService = async (
 
             await UserModel.updateMany(
                 {
-                    _id: { $in: staffObjectIds },
+                    _id: { $in: validatedStaffObjectIds },
                 },
                 {
-                    $set: { role: UserRole.STAFF },
                     $addToSet: { branchIds: branch._id },
                 },
             );

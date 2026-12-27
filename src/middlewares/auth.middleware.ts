@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { AppError } from "../utils/AppError";
+import Session from "../model/session.model";
 import { UserModel } from "../model/user.model";
 import { verifyAccessToken } from "../services/auth-core.service";
 import { UserStatus } from "../types/userType";
@@ -18,12 +19,18 @@ export const protect = async (
 
     const token = authHeader.split(" ")[1];
 
-  // ✅ CRITICAL GUARD (THIS FIXES THE ERROR)
     if (!token) {
       return next(new AppError("Unauthorized", 401));
     }
 
     const payload = verifyAccessToken(token);
+
+    const session = await Session.findById(payload.sessionId)
+      .select("revokedAt expiresAt")
+      .lean();
+    if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+      return next(new AppError("Unauthorized", 401));
+    }
 
     const user = await UserModel.findById(payload.userId);
     if (

@@ -26,6 +26,8 @@ import {
 } from "../types/paymentTypes";
 import { AppError } from "../utils/AppError";
 import { UserRole } from "../types/userType";
+import { BranchStatus } from "../types/branchTypes";
+import { assertRestaurantPlatformOperationalService } from "./restaurant.service";
 import {
   queueRefundsForCancelledOrderService,
   releaseTransferHoldForOrderService,
@@ -56,6 +58,8 @@ const customerCancelableStates = [
 
 const staffCancelableStates = [
   ...customerCancelableStates,
+  OrderStatus.CREATED,
+  OrderStatus.HALF_PAID,
   OrderStatus.PLACED,
   OrderStatus.ACCEPTED,
   OrderStatus.PREPARING,
@@ -114,12 +118,38 @@ const assertCustomerOrderAccess = (
 
   if (
     [UserRole.BRANCH_OWNER, UserRole.STAFF].includes(actor.role) &&
+    (!actor.restroId || actor.restroId.toString() === order.restaurantId.toString()) &&
     (actor.branchIds ?? []).some((id) => id.toString() === order.branchId.toString())
   ) {
     return;
   }
 
   if (actor._id.toString() === order.userId.toString()) {
+    return;
+  }
+
+  throw new AppError("Forbidden", 403);
+};
+
+const assertStaffOrderScope = (
+  actor: Express.AuthUser | undefined,
+  order: { branchId: Types.ObjectId; restaurantId: Types.ObjectId },
+) => {
+  if (!actor) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (actor.role === UserRole.ADMIN) return;
+
+  if (actor.role === UserRole.RESTRO_OWNER && actor.restroId?.toString() === order.restaurantId.toString()) {
+    return;
+  }
+
+  if (
+    [UserRole.BRANCH_OWNER, UserRole.STAFF].includes(actor.role) &&
+    (!actor.restroId || actor.restroId.toString() === order.restaurantId.toString()) &&
+    (actor.branchIds ?? []).some((id) => id.toString() === order.branchId.toString())
+  ) {
     return;
   }
 
@@ -208,12 +238,29 @@ const buildItemsSnapshot = async (
     }
 
     const priceMinor = (menu as { priceMinor?: number }).priceMinor ?? toMinor(menu.price);
+    const menuAddons = Array.isArray((menu as { addOns?: unknown[] }).addOns)
+      ? ((menu as { addOns?: Array<{ name: string; price: number; isAvailable?: boolean }> }).addOns ?? [])
+      : [];
     const addonsSnapshot =
-      item.addOns?.map((addon) => ({
-        code: addon.name.toLowerCase().replace(/\s+/g, "-"),
-        nameSnapshot: addon.name,
-        priceDeltaSnapshot: toMinor(addon.price),
-      })) ?? [];
+      item.addOns?.map((addon) => {
+        const normalizedName = addon.name.trim().toLowerCase();
+        const matchedAddon = menuAddons.find(
+          (candidate) => candidate.name.trim().toLowerCase() === normalizedName,
+        );
+
+        if (!matchedAddon || matchedAddon.isAvailable === false) {
+          throw new AppError(
+            `Add-on "${addon.name}" is not available for ${menu.name}`,
+            400,
+          );
+        }
+
+        return {
+          code: matchedAddon.name.toLowerCase().replace(/\s+/g, "-"),
+          nameSnapshot: matchedAddon.name,
+          priceDeltaSnapshot: toMinor(matchedAddon.price),
+        };
+      }) ?? [];
 
     const lineAddonTotal = addonsSnapshot.reduce(
       (sum, addon) => sum + addon.priceDeltaSnapshot * item.quantity,
@@ -406,6 +453,18 @@ export const createOrderService = async (
       ? toObjectId(payload.tableId, "tableId")
       : undefined;
 
+  if (actor.role === UserRole.STAFF) {
+    const sameRestaurant =
+      !actor.restroId || actor.restroId.toString() === restaurantId.toString();
+    const sameBranch = (actor.branchIds ?? []).some(
+      (id) => id.toString() === branchId.toString(),
+    );
+    if (!sameRestaurant || !sameBranch) {
+      throw new AppError("Staff can only create orders for their assigned branch", 403);
+    }
+  }
+
+  await assertRestaurantPlatformOperationalService(restaurantId);
   await assertRestaurantOperationalSubscriptionAccessService(restaurantId);
 
   const [restaurant, branch, table] = await Promise.all([
@@ -422,6 +481,17 @@ export const createOrderService = async (
     throw new AppError("Branch not found", 404);
   }
 
+  if (branch.status !== BranchStatus.OPEN) {
+    throw new AppError("Branch is currently closed or unavailable", 400);
+  }
+
+  if (
+    payload.paymentMode === PaymentCollectionMode.CASH_CONFIRMED_BY_STAFF &&
+    branch.paymentConfig?.acceptCash === false
+  ) {
+    throw new AppError("Cash payment is not accepted at this branch", 400);
+  }
+
   if (payload.orderType === OrderType.DINE_IN) {
     if (!tableId) {
       throw new AppError("tableId is required for dine-in orders", 400);
@@ -435,7 +505,7 @@ export const createOrderService = async (
       throw new AppError("Table not available", 400);
     }
 
-    if (table.occupancyStatus === TableOccupancyStatus.OCCUPIED) {
+    if (table.occupancyStatus !== TableOccupancyStatus.FREE) {
       throw new AppError("Table is currently occupied", 409);
     }
   }
@@ -477,56 +547,63 @@ export const createOrderService = async (
   const session = await mongoose.startSession();
   let order: any = null;
 
-  await session.withTransaction(async () => {
-    const orderPayload: Record<string, unknown> = {
-      restaurantId,
-      branchId,
-      ...(tableId ? { tableId } : {}),
-      userId: actor._id,
-      orderType: payload.orderType as OrderType,
-      orderSource:
-        actor.role === UserRole.STAFF ? OrderSource.STAFF_CREATED : OrderSource.QR_DINE_IN,
-      OrderStatus: status,
-      itemsSnapshot,
-      totalsSnapshot,
-      paymentStatus,
-      paymentSnapshot: {
-        mode: payload.paymentMode,
-        advanceRequired,
-        advanceReceived: 0,
-        remainingDue: totalsSnapshot.grandTotal,
-        settlementStatus: paymentStatus,
-        readyForSettlement: false,
-      },
-      notes: payload.notes?.trim(),
-      refundStatus: RefundStatus.NOT_REQUIRED,
-      statusHistory: [
-        {
-          state: status,
-          actor: actor.role === UserRole.STAFF ? "staff" : "customer",
-          actorId: actor._id,
-          timestamp: new Date(),
+  try {
+    await session.withTransaction(async () => {
+      const orderPayload: Record<string, unknown> = {
+        restaurantId,
+        branchId,
+        ...(tableId ? { tableId } : {}),
+        userId: actor._id,
+        orderType: payload.orderType as OrderType,
+        orderSource:
+          actor.role === UserRole.STAFF ? OrderSource.STAFF_CREATED : OrderSource.QR_DINE_IN,
+        OrderStatus: status,
+        itemsSnapshot,
+        totalsSnapshot,
+        paymentStatus,
+        paymentSnapshot: {
+          mode: payload.paymentMode,
+          advanceRequired,
+          advanceReceived: 0,
+          remainingDue: totalsSnapshot.grandTotal,
+          settlementStatus: paymentStatus,
+          readyForSettlement: false,
         },
-      ],
-    };
+        notes: payload.notes?.trim(),
+        refundStatus: RefundStatus.NOT_REQUIRED,
+        statusHistory: [
+          {
+            state: status,
+            actor: actor.role === UserRole.STAFF ? "staff" : "customer",
+            actorId: actor._id,
+            timestamp: new Date(),
+          },
+        ],
+      };
 
-    if (status === OrderStatus.PLACED) {
-      orderPayload.acceptanceDeadlineAt = new Date(
-        Date.now() + getAcceptanceWindowSeconds(restaurant) * 1000,
-      );
-    }
+      if (status === OrderStatus.PLACED) {
+        orderPayload.acceptanceDeadlineAt = new Date(
+          Date.now() + getAcceptanceWindowSeconds(restaurant) * 1000,
+        );
+      }
 
-    const createdOrders = await OrderModel.create([orderPayload], { session });
-    order = createdOrders[0];
-  });
+      const createdOrders = await OrderModel.create([orderPayload], { session });
+      const createdOrder = createdOrders[0];
+      if (!createdOrder) {
+        throw new AppError("Order could not be created", 500);
+      }
+      order = createdOrder;
 
-  session.endSession();
-
-  if (tableId) {
-    await occupyTableForOrderService({
-      tableId: tableId.toString(),
-      orderId: order._id.toString(),
+      if (tableId) {
+        await occupyTableForOrderService({
+          tableId: tableId.toString(),
+          orderId: createdOrder._id.toString(),
+          session,
+        });
+      }
     });
+  } finally {
+    await session.endSession();
   }
 
   return serializeOrder(order);
@@ -536,7 +613,7 @@ export const getOrderByIdService = async (
   actor: Express.AuthUser | undefined,
   orderId: string,
 ) => {
-  const order = await OrderModel.findById(orderId).lean();
+  const order = await OrderModel.findById(toObjectId(orderId, "orderId")).lean();
   if (!order) {
     throw new AppError("Order not found", 404);
   }
@@ -607,7 +684,7 @@ export const modifyOrderService = async (
   orderId: string,
   body: ModifyOrderBody,
 ) => {
-  const order = await OrderModel.findById(orderId);
+  const order = await OrderModel.findById(toObjectId(orderId, "orderId"));
   if (!order) {
     throw new AppError("Order not found", 404);
   }
@@ -668,7 +745,7 @@ export const cancelOrderService = async (
   orderId: string,
   reason?: string,
 ) => {
-  const order = await OrderModel.findById(orderId);
+  const order = await OrderModel.findById(toObjectId(orderId, "orderId"));
   if (!order) {
     throw new AppError("Order not found", 404);
   }
@@ -687,6 +764,7 @@ export const cancelOrderService = async (
     order.acceptanceExpiredAt = new Date();
   }
 
+  const previousOrderStatus = order.OrderStatus as OrderStatus;
   order.OrderStatus = OrderStatus.CANCELLED;
   order.cancelledAt = new Date();
   order.cancellationReason = reason?.trim();
@@ -715,7 +793,9 @@ export const cancelOrderService = async (
   await order.save();
 
   if (order.tableId) {
-    await releaseTableForCancelledOrderService(order._id.toString());
+    await releaseTableForCancelledOrderService(order._id.toString()).catch((err) =>
+      console.error(`Failed to release table for cancelled order ${orderId}:`, err),
+    );
   }
 
   if ((paymentSnapshot?.advanceReceived ?? 0) > 0) {
@@ -724,9 +804,11 @@ export const cancelOrderService = async (
       actorType: actorHistoryRole,
       actorId: actor?._id,
       reason,
+      orderStatusAtCancellation: previousOrderStatus,
     });
   }
 
+  return serializeOrder(order);
 };
 
 export const confirmCashOrderService = async (
@@ -740,80 +822,83 @@ export const confirmCashOrderService = async (
     throw new AppError("Forbidden", 403);
   }
 
+  const orderObjectId = toObjectId(orderId, "orderId");
   const session = await mongoose.startSession();
   let updatedOrder: any = null;
 
-  await session.withTransaction(async () => {
-    const order = await OrderModel.findById(orderId).session(session);
-    if (!order) {
-      throw new AppError("Order not found", 404);
-    }
-    assertCustomerOrderAccess(actor, order);
+  try {
+    await session.withTransaction(async () => {
+      const order = await OrderModel.findById(orderObjectId).session(session);
+      if (!order) {
+        throw new AppError("Order not found", 404);
+      }
+      assertStaffOrderScope(actor, order);
 
-    if (!order.paymentSnapshot) {
-      throw new AppError("Payment snapshot missing on order", 500);
-    }
+      if (!order.paymentSnapshot) {
+        throw new AppError("Payment snapshot missing on order", 500);
+      }
 
-    const restaurant = await RestaurantModel.findById(order.restaurantId)
-      .select("settings.orderAcceptanceWindowSec")
-      .lean()
-      .session(session);
+      const restaurant = await RestaurantModel.findById(order.restaurantId)
+        .select("settings.orderAcceptanceWindowSec")
+        .lean()
+        .session(session);
 
-    if (order.OrderStatus === OrderStatus.AWAITING_CASH_CONFIRMATION) {
-      await createCapturedCashAttempt({
-        session,
-        order,
-        amount: order.totalsSnapshot.grandTotal,
-        purpose: PaymentPurpose.ADVANCE,
-        actorId: actor._id,
-      });
+      if (order.OrderStatus === OrderStatus.AWAITING_CASH_CONFIRMATION) {
+        await createCapturedCashAttempt({
+          session,
+          order,
+          amount: order.totalsSnapshot.grandTotal,
+          purpose: PaymentPurpose.ADVANCE,
+          actorId: actor._id,
+        });
 
-      applyPlacedState({
-        order,
-        acceptanceWindowSec: getAcceptanceWindowSeconds(restaurant),
-        actor: "staff",
-        actorId: actor._id,
-        reason: "Cash confirmed by staff",
-      });
+        applyPlacedState({
+          order,
+          acceptanceWindowSec: getAcceptanceWindowSeconds(restaurant),
+          actor: "staff",
+          actorId: actor._id,
+          reason: "Cash confirmed by staff",
+        });
 
-      order.paymentStatus = PaymentStatus.FULLY_SETTLED;
-      order.paymentSnapshot.advanceReceived = order.totalsSnapshot.grandTotal;
-      order.paymentSnapshot.advanceRequired = order.totalsSnapshot.grandTotal;
-      order.paymentSnapshot.remainingDue = 0;
-      order.paymentSnapshot.settlementStatus = PaymentStatus.FULLY_SETTLED;
-      order.paymentSnapshot.cashConfirmedBy = actor._id;
-      order.paymentSnapshot.cashConfirmedAt = new Date();
-      order.paymentSnapshot.readyForSettlement = false;
-    } else if (
-      order.OrderStatus === OrderStatus.READY &&
-      order.paymentSnapshot.remainingDue > 0
-    ) {
-      const remainingDue = order.paymentSnapshot.remainingDue;
-      await createCapturedCashAttempt({
-        session,
-        order,
-        amount: remainingDue,
-        purpose: PaymentPurpose.FINAL_SETTLEMENT,
-        actorId: actor._id,
-      });
+        order.paymentStatus = PaymentStatus.FULLY_SETTLED;
+        order.paymentSnapshot.advanceReceived = order.totalsSnapshot.grandTotal;
+        order.paymentSnapshot.advanceRequired = order.totalsSnapshot.grandTotal;
+        order.paymentSnapshot.remainingDue = 0;
+        order.paymentSnapshot.settlementStatus = PaymentStatus.FULLY_SETTLED;
+        order.paymentSnapshot.cashConfirmedBy = actor._id;
+        order.paymentSnapshot.cashConfirmedAt = new Date();
+        order.paymentSnapshot.readyForSettlement = false;
+      } else if (
+        order.OrderStatus === OrderStatus.READY &&
+        order.paymentSnapshot.remainingDue > 0
+      ) {
+        const remainingDue = order.paymentSnapshot.remainingDue;
+        await createCapturedCashAttempt({
+          session,
+          order,
+          amount: remainingDue,
+          purpose: PaymentPurpose.FINAL_SETTLEMENT,
+          actorId: actor._id,
+        });
 
-      order.paymentSnapshot.advanceReceived += remainingDue;
-      order.paymentSnapshot.remainingDue = 0;
-      order.paymentSnapshot.settlementStatus = PaymentStatus.FULLY_SETTLED;
-      order.paymentSnapshot.cashConfirmedBy = actor._id;
-      order.paymentSnapshot.cashConfirmedAt = new Date();
-      order.paymentSnapshot.readyForSettlement = false;
-      order.paymentStatus = PaymentStatus.FULLY_SETTLED;
-    } else {
-      throw new AppError("Order is not awaiting a cash confirmation step", 400);
-    }
+        order.paymentSnapshot.advanceReceived += remainingDue;
+        order.paymentSnapshot.remainingDue = 0;
+        order.paymentSnapshot.settlementStatus = PaymentStatus.FULLY_SETTLED;
+        order.paymentSnapshot.cashConfirmedBy = actor._id;
+        order.paymentSnapshot.cashConfirmedAt = new Date();
+        order.paymentSnapshot.readyForSettlement = false;
+        order.paymentStatus = PaymentStatus.FULLY_SETTLED;
+      } else {
+        throw new AppError("Order is not awaiting a cash confirmation step", 400);
+      }
 
-    order.stateVersion = (order.stateVersion ?? 1) + 1;
-    await order.save({ session });
-    updatedOrder = order;
-  });
-
-  session.endSession();
+      order.stateVersion = (order.stateVersion ?? 1) + 1;
+      await order.save({ session });
+      updatedOrder = order;
+    });
+  } finally {
+    await session.endSession();
+  }
 
   return serializeOrder(updatedOrder);
 };
@@ -824,16 +909,20 @@ export const advanceOrderStatusService = async (
   nextState: OrderStatus,
   reason?: string,
 ) => {
-  const order = await OrderModel.findById(orderId);
+  const order = await OrderModel.findById(toObjectId(orderId, "orderId"));
   if (!order) {
     throw new AppError("Order not found", 404);
   }
 
-  assertCustomerOrderAccess(actor, order);
+  assertStaffOrderScope(actor, order);
 
   const currentState = order.OrderStatus as OrderStatus;
   if (!allowedTransitions[currentState]?.includes(nextState)) {
     throw new AppError(`Invalid transition from ${currentState} to ${nextState}`, 400);
+  }
+
+  if (nextState === OrderStatus.CANCELLED) {
+    return cancelOrderService(actor, orderId, reason);
   }
 
   if (nextState === OrderStatus.COMPLETED && order.paymentStatus !== PaymentStatus.FULLY_SETTLED) {
@@ -867,37 +956,52 @@ export const advanceOrderStatusService = async (
     );
 
     if (order.tableId) {
-      await releaseTableForCompletedOrderService(order._id.toString());
+      await releaseTableForCompletedOrderService(order._id.toString()).catch((err) =>
+        console.error(`Failed to release table for completed order ${orderId}:`, err),
+      );
     }
   }
   return serializeOrder(order);
 };
 
 export const expireOrderAcceptanceWindowsService = async () => {
+  const now = new Date();
   const overdueOrders = await OrderModel.find({
     OrderStatus: OrderStatus.PLACED,
-    acceptanceDeadlineAt: { $lte: new Date() },
-  });
+    acceptanceDeadlineAt: { $lte: now },
+  }).lean();
 
   let expiredCount = 0;
 
   for (const order of overdueOrders) {
-    if (order.OrderStatus !== OrderStatus.PLACED) {
-      continue;
+    const expiredAt = new Date();
+    const updated = await OrderModel.findOneAndUpdate(
+      {
+        _id: order._id,
+        OrderStatus: OrderStatus.PLACED,
+        stateVersion: order.stateVersion ?? 1,
+      },
+      {
+        $set: {
+          OrderStatus: OrderStatus.ACCEPTANCE_EXPIRED,
+          acceptanceExpiredAt: expiredAt,
+        },
+        $inc: { stateVersion: 1 },
+        $push: {
+          statusHistory: {
+            state: OrderStatus.ACCEPTANCE_EXPIRED,
+            actor: "system",
+            timestamp: expiredAt,
+            reason: "Restaurant did not accept the order within the acceptance window",
+          },
+        },
+      },
+      { new: true },
+    );
+
+    if (updated) {
+      expiredCount += 1;
     }
-
-    order.OrderStatus = OrderStatus.ACCEPTANCE_EXPIRED;
-    order.acceptanceExpiredAt = new Date();
-    order.stateVersion = (order.stateVersion ?? 1) + 1;
-    order.statusHistory.push({
-      state: OrderStatus.ACCEPTANCE_EXPIRED,
-      actor: "system",
-      timestamp: new Date(),
-      reason: "Restaurant did not accept the order within the acceptance window",
-    });
-
-    await order.save();
-    expiredCount += 1;
   }
 
   return expiredCount;

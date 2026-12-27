@@ -30,7 +30,7 @@ export const getBranchTrends = asyncHandler(
 
 export const getPlatformOverview = asyncHandler(
   async (req: Request, res: Response) => {
-    const data = await getPlatformOverviewService(req.user);
+    const data = await getPlatformOverviewService(req.admin ?? req.user);
 
     res.status(200).json({
       success: true,

@@ -18,6 +18,7 @@ import { PaymentStatus as PaymentAttemptStatus } from "../../types/paymentTypes"
 import { AppError } from "../../utils/AppError";
 import { serializeOrder } from "../order-core.service";
 import { queueRefundsForCancelledOrderService } from "../payment-core.service";
+import { releaseTableForCancelledOrderService } from "../table-lifecycle.service";
 import { recordAdminActionService } from "./audit.service";
 import { buildPaginatedResponse, buildRegex, parsePagination } from "./common";
 
@@ -159,86 +160,98 @@ export const exceptionCancelAdminOrderService = async (
   const session = await mongoose.startSession();
   let updatedOrder: any = null;
   let shouldQueueRefunds = false;
+  let previousOrderStatus: OrderStatus | undefined;
 
-  await session.withTransaction(async () => {
-    const order = await OrderModel.findById(orderId).session(session);
-    if (!order) {
-      throw new AppError("Order not found", 404);
-    }
-
-    if (order.OrderStatus === OrderStatus.CANCELLED) {
-      throw new AppError("Order is already cancelled", 400);
-    }
-
-    const capturedAttempts = await PaymentAttemptModel.find({
-      orderId: order._id,
-      status: PaymentAttemptStatus.CAPTURED,
-    })
-      .session(session)
-      .lean();
-
-    if (capturedAttempts.length > 0 && !input.refundCapturedPayments) {
-      throw new AppError(
-        "Captured payments must be refunded when exception-cancelling this order.",
-        400,
-      );
-    }
-
-    order.OrderStatus = OrderStatus.CANCELLED;
-    order.cancelledAt = new Date();
-    order.cancellationReason = `[${input.reasonCategory}] ${input.reason.trim()}`;
-    order.stateVersion = (order.stateVersion ?? 1) + 1;
-    order.statusHistory.push({
-      state: OrderStatus.CANCELLED,
-      actor: "admin",
-      timestamp: new Date(),
-      reason: `[${input.reasonCategory}] ${input.reason.trim()}`,
-    });
-
-    if (capturedAttempts.length > 0) {
-      shouldQueueRefunds = true;
-      order.paymentStatus = PaymentStatus.REFUND_PENDING;
-      order.refundStatus = RefundStatus.PENDING;
-      if (order.paymentSnapshot) {
-        order.paymentSnapshot.settlementStatus = PaymentStatus.REFUND_PENDING;
-        order.paymentSnapshot.readyForSettlement = false;
+  try {
+    await session.withTransaction(async () => {
+      const order = await OrderModel.findById(orderId).session(session);
+      if (!order) {
+        throw new AppError("Order not found", 404);
       }
-    } else {
-      order.refundStatus = RefundStatus.NOT_REQUIRED;
-      if (order.paymentSnapshot) {
-        order.paymentSnapshot.readyForSettlement = false;
+
+      if (order.OrderStatus === OrderStatus.CANCELLED) {
+        throw new AppError("Order is already cancelled", 400);
       }
-    }
 
-    await order.save({ session });
+      previousOrderStatus = order.OrderStatus as OrderStatus;
 
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType: AdminActionType.ORDER_EXCEPTION_CANCEL,
-        targetType: "ORDER",
-        targetId: order._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          reasonCategory: input.reasonCategory,
-          reason: input.reason.trim(),
-          refundCapturedPayments: input.refundCapturedPayments,
+      const capturedAttempts = await PaymentAttemptModel.find({
+        orderId: order._id,
+        status: PaymentAttemptStatus.CAPTURED,
+      })
+        .session(session)
+        .lean();
+
+      if (capturedAttempts.length > 0 && !input.refundCapturedPayments) {
+        throw new AppError(
+          "Captured payments must be refunded when exception-cancelling this order.",
+          400,
+        );
+      }
+
+      order.OrderStatus = OrderStatus.CANCELLED;
+      order.cancelledAt = new Date();
+      order.cancellationReason = `[${input.reasonCategory}] ${input.reason.trim()}`;
+      order.stateVersion = (order.stateVersion ?? 1) + 1;
+      order.statusHistory.push({
+        state: OrderStatus.CANCELLED,
+        actor: "admin",
+        timestamp: new Date(),
+        reason: `[${input.reasonCategory}] ${input.reason.trim()}`,
+      });
+
+      if (capturedAttempts.length > 0) {
+        shouldQueueRefunds = true;
+        order.paymentStatus = PaymentStatus.REFUND_PENDING;
+        order.refundStatus = RefundStatus.PENDING;
+        if (order.paymentSnapshot) {
+          order.paymentSnapshot.settlementStatus = PaymentStatus.REFUND_PENDING;
+          order.paymentSnapshot.readyForSettlement = false;
+        }
+      } else {
+        order.refundStatus = RefundStatus.NOT_REQUIRED;
+        if (order.paymentSnapshot) {
+          order.paymentSnapshot.readyForSettlement = false;
+        }
+      }
+
+      await order.save({ session });
+
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType: AdminActionType.ORDER_EXCEPTION_CANCEL,
+          targetType: "ORDER",
+          targetId: order._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            reasonCategory: input.reasonCategory,
+            reason: input.reason.trim(),
+            refundCapturedPayments: input.refundCapturedPayments,
+          },
         },
-      },
-      session,
+        session,
+      );
+
+      updatedOrder = order.toObject();
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  if (updatedOrder?.tableId) {
+    await releaseTableForCancelledOrderService(orderId).catch((err) =>
+      console.error(`Failed to release table for admin-cancelled order ${orderId}:`, err),
     );
-
-    updatedOrder = order.toObject();
-  });
-
-  session.endSession();
+  }
 
   if (shouldQueueRefunds) {
     await queueRefundsForCancelledOrderService({
       orderId,
       actorType: "admin",
       reason: `[${input.reasonCategory}] ${input.reason.trim()}`,
+      orderStatusAtCancellation: previousOrderStatus,
     });
   }
 

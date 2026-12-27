@@ -109,63 +109,65 @@ export const updateAdminSubscriptionOverrideService = async (
   const session = await mongoose.startSession();
   let updatedSubscription: any = null;
 
-  await session.withTransaction(async () => {
-    const subscription = await RestaurantSubscriptionModel.findById(subscriptionId).session(session);
-    if (!subscription) {
-      throw new AppError("Subscription not found", 404);
-    }
-
-    const effectiveUntil =
-      input.action === "EXTEND"
-        ? new Date(input.effectiveUntil as string)
-        : null;
-
-    if (input.action === "EXTEND") {
-      if (!effectiveUntil || Number.isNaN(effectiveUntil.getTime())) {
-        throw new AppError("effectiveUntil must be a valid ISO date", 400);
+  try {
+    await session.withTransaction(async () => {
+      const subscription = await RestaurantSubscriptionModel.findById(subscriptionId).session(session);
+      if (!subscription) {
+        throw new AppError("Subscription not found", 404);
       }
 
-      if (effectiveUntil.getTime() <= Date.now()) {
-        throw new AppError("effectiveUntil must be in the future", 400);
+      const effectiveUntil =
+        input.action === "EXTEND"
+          ? new Date(input.effectiveUntil as string)
+          : null;
+
+      if (input.action === "EXTEND") {
+        if (!effectiveUntil || Number.isNaN(effectiveUntil.getTime())) {
+          throw new AppError("effectiveUntil must be a valid ISO date", 400);
+        }
+
+        if (effectiveUntil.getTime() <= Date.now()) {
+          throw new AppError("effectiveUntil must be in the future", 400);
+        }
       }
-    }
 
-    subscription.adminOverride = {
-      mode:
-        input.action === "DEACTIVATE"
-          ? "FORCED_BLOCKED"
-          : input.action === "EXTEND"
-            ? "FORCED_ACTIVE"
-            : "FORCED_ACTIVE",
-      effectiveUntil,
-      reason: input.reason.trim(),
-      updatedByAdminId: req.admin?._id ?? null,
-      updatedAt: new Date(),
-    };
-    subscription.accessStatus = computeSubscriptionAccessStatus(subscription);
+      subscription.adminOverride = {
+        mode:
+          input.action === "DEACTIVATE"
+            ? "FORCED_BLOCKED"
+            : input.action === "EXTEND"
+              ? "FORCED_ACTIVE"
+              : "FORCED_ACTIVE",
+        effectiveUntil,
+        reason: input.reason.trim(),
+        updatedByAdminId: req.admin?._id ?? null,
+        updatedAt: new Date(),
+      };
+      subscription.accessStatus = computeSubscriptionAccessStatus(subscription);
 
-    await subscription.save({ session });
+      await subscription.save({ session });
 
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType: AdminActionType.SUBSCRIPTION_OVERRIDE,
-        targetType: "SUBSCRIPTION",
-        targetId: subscription._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          action: input.action,
-          reason: input.reason.trim(),
-          effectiveUntil: effectiveUntil?.toISOString() ?? null,
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType: AdminActionType.SUBSCRIPTION_OVERRIDE,
+          targetType: "SUBSCRIPTION",
+          targetId: subscription._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            action: input.action,
+            reason: input.reason.trim(),
+            effectiveUntil: effectiveUntil?.toISOString() ?? null,
+          },
         },
-      },
-      session,
-    );
+        session,
+      );
 
-    updatedSubscription = subscription.toObject();
-  });
-
-  session.endSession();
+      updatedSubscription = subscription.toObject();
+    });
+  } finally {
+    await session.endSession();
+  }
   return serializeAdminSubscription(updatedSubscription);
 };

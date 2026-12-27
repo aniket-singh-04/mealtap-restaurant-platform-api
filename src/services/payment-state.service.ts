@@ -13,10 +13,20 @@ export const syncOrderRefundState = async (orderId: Types.ObjectId | string) => 
     return null;
   }
 
-  const refunds = await RefundModel.find({ orderId: order._id }).lean();
+  const [refunds, capturedAttempts] = await Promise.all([
+    RefundModel.find({ orderId: order._id }).lean(),
+    OrderModel.db.model("PaymentAttempt").find({
+      orderId: order._id,
+      status: AttemptPaymentStatus.CAPTURED,
+    }).lean(),
+  ]);
+
   if (!refunds.length) {
     order.refundStatus = RefundStatus.NOT_REQUIRED;
-  } else if (refunds.every((refund) => refund.status === RefundStatus.REFUNDED)) {
+  } else if (
+    refunds.every((refund) => refund.status === RefundStatus.REFUNDED) &&
+    capturedAttempts.length === 0
+  ) {
     order.refundStatus = RefundStatus.REFUNDED;
     order.paymentStatus = OrderPaymentStatus.REFUNDED;
     if (order.paymentSnapshot) {
@@ -25,19 +35,17 @@ export const syncOrderRefundState = async (orderId: Types.ObjectId | string) => 
   } else if (refunds.some((refund) => refund.status === RefundStatus.PROCESSING)) {
     order.refundStatus = RefundStatus.PROCESSING;
     order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
-  } else if (refunds.some((refund) => refund.status === RefundStatus.PENDING)) {
+  } else if (
+    refunds.some((refund) => refund.status === RefundStatus.PENDING) ||
+    capturedAttempts.length > 0
+  ) {
     order.refundStatus = RefundStatus.PENDING;
     order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
   } else if (refunds.some((refund) => refund.status === RefundStatus.FAILED)) {
     order.refundStatus = RefundStatus.FAILED;
   }
 
-  const attempts = await OrderModel.db.model("PaymentAttempt").find({
-    orderId: order._id,
-    status: AttemptPaymentStatus.CAPTURED,
-  }).lean();
-
-  if (!attempts.length && order.paymentSnapshot?.advanceReceived) {
+  if (!capturedAttempts.length && order.paymentSnapshot?.advanceReceived) {
     order.paymentSnapshot.advanceReceived = 0;
   }
 

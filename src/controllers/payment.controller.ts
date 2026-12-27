@@ -50,7 +50,6 @@ export const confirmPayment = asyncHandler(
       providerOrderId: req.body?.razorpay_order_id,
       providerPaymentId: req.body?.razorpay_payment_id,
       providerSignature: req.body?.razorpay_signature,
-      amount: req.body?.amount,
       providerPayload: req.body?.providerPayload,
     });
 
@@ -149,7 +148,10 @@ export const listOrderPayments = asyncHandler(
 export const razorpayWebhook = asyncHandler(
   async (req: Request, res: Response) => {
     const signature = req.headers["x-razorpay-signature"];
-    const rawBody = req.rawBody ?? JSON.stringify(req.body);
+    if (ENV.NODE_ENV === "production" && typeof req.rawBody !== "string") {
+      throw new AppError("Raw webhook payload is required", 400);
+    }
+    const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
 
     if (ENV.NODE_ENV === "production" && typeof signature !== "string") {
       throw new AppError("Missing webhook signature", 401);

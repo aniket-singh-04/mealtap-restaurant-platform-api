@@ -21,6 +21,9 @@ import {
   PaymentStatus,
 } from "../types/paymentTypes";
 import { AppError } from "../utils/AppError";
+import { UserRole } from "../types/userType";
+import { BackgroundJobType } from "../types/platformTypes";
+import { enqueueBackgroundJob } from "../repositories/background-job.repository";
 import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignaturePayload,
@@ -228,10 +231,14 @@ const recordWebhookEvent = async (input: {
     if (duplicateError.code === 11000) {
       const existing = await WebhookEventModel.findOne({ eventId: input.eventId });
       const status = (existing as any)?.status as WebhookProcessingStatus | undefined;
+      const staleProcessing =
+        status === "PROCESSING" &&
+        existing?.processingStartedAt instanceof Date &&
+        Date.now() - existing.processingStartedAt.getTime() > 5 * 60 * 1000;
 
-      if (existing && status === "FAILED") {
+      if (existing && (status === "FAILED" || staleProcessing)) {
         const retry = await WebhookEventModel.updateOne(
-          { _id: existing._id, status: "FAILED" },
+          { _id: existing._id, status },
           {
             $set: {
               provider: input.provider,
@@ -298,10 +305,49 @@ const assertOrderPaymentAccess = (
     throw new AppError("Unauthorized", 401);
   }
 
-  if (actor.role === "ADMIN") return;
+  if (actor.role === UserRole.ADMIN) return;
   if (actor._id.toString() === order.userId.toString()) return;
-  if (actor.restroId?.toString() === order.restaurantId.toString()) return;
-  if ((actor.branchIds ?? []).some((id) => id.toString() === order.branchId.toString())) return;
+  if (
+    actor.role === UserRole.RESTRO_OWNER &&
+    actor.restroId?.toString() === order.restaurantId.toString()
+  ) {
+    return;
+  }
+  if (
+    [UserRole.BRANCH_OWNER, UserRole.STAFF].includes(actor.role) &&
+    (!actor.restroId || actor.restroId.toString() === order.restaurantId.toString()) &&
+    (actor.branchIds ?? []).some((id) => id.toString() === order.branchId.toString())
+  ) {
+    return;
+  }
+
+  throw new AppError("Forbidden", 403);
+};
+
+const assertRestaurantManagerPaymentAccess = (
+  actor: Express.AuthUser | undefined,
+  order: { branchId: Types.ObjectId; restaurantId: Types.ObjectId },
+) => {
+  if (!actor) {
+    throw new AppError("Unauthorized", 401);
+  }
+
+  if (actor.role === UserRole.ADMIN) return;
+
+  if (
+    actor.role === UserRole.RESTRO_OWNER &&
+    actor.restroId?.toString() === order.restaurantId.toString()
+  ) {
+    return;
+  }
+
+  if (
+    actor.role === UserRole.BRANCH_OWNER &&
+    (!actor.restroId || actor.restroId.toString() === order.restaurantId.toString()) &&
+    (actor.branchIds ?? []).some((id) => id.toString() === order.branchId.toString())
+  ) {
+    return;
+  }
 
   throw new AppError("Forbidden", 403);
 };
@@ -361,6 +407,10 @@ export const initiatePaymentService = async (input: {
   purpose: PaymentPurpose;
   idempotencyKey: string;
 }) => {
+  if (!Types.ObjectId.isValid(input.orderId)) {
+    throw new AppError("Invalid orderId", 400);
+  }
+
   const order = await OrderModel.findById(input.orderId);
   if (!order) {
     throw new AppError("Order not found", 404);
@@ -422,6 +472,13 @@ export const initiatePaymentService = async (input: {
     idempotencyKey: input.idempotencyKey,
   });
   if (existingAttempt) {
+    if (
+      existingAttempt.orderId.toString() !== order._id.toString() ||
+      existingAttempt.purpose !== input.purpose
+    ) {
+      throw new AppError("Idempotency-Key has already been used for another payment", 409);
+    }
+
     return {
       paymentAttempt: existingAttempt,
       checkout: {
@@ -566,148 +623,200 @@ export const capturePaymentAttemptService = async (input: {
   providerPayload?: Record<string, unknown>;
   skipSignatureVerification?: boolean;
 }) => {
+  if (!Types.ObjectId.isValid(input.paymentAttemptId)) {
+    throw new AppError("Invalid paymentId", 400);
+  }
+
   const session = await mongoose.startSession();
   let updatedAttempt: any = null;
+  let signatureMismatch = false;
+  let cancelledOrderIdForRefund: string | null = null;
 
-  await session.withTransaction(async () => {
-    const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId).session(session);
-    if (!attempt) {
-      throw new AppError("Payment attempt not found", 404);
-    }
+  try {
+    await session.withTransaction(async () => {
+      const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId).session(session);
+      if (!attempt) {
+        throw new AppError("Payment attempt not found", 404);
+      }
 
-    if (attempt.status === PaymentStatus.CAPTURED) {
-      if (
-        !input.providerPaymentId ||
-        !attempt.providerPaymentId ||
-        attempt.providerPaymentId === input.providerPaymentId
-      ) {
+      if (attempt.status === PaymentStatus.CAPTURED) {
+        if (
+          !input.providerPaymentId ||
+          !attempt.providerPaymentId ||
+          attempt.providerPaymentId === input.providerPaymentId
+        ) {
+          updatedAttempt = attempt;
+          return;
+        }
+
+        throw new AppError("This payment attempt was already captured with another payment id", 409);
+      }
+
+      if (attempt.status === PaymentStatus.REFUNDED) {
         updatedAttempt = attempt;
         return;
       }
 
-      throw new AppError("This payment attempt was already captured with another payment id", 409);
-    }
-
-    if (attempt.status === PaymentStatus.REFUNDED) {
-      updatedAttempt = attempt;
-      return;
-    }
-
-    const providerOrderId = input.providerOrderId ?? attempt.providerOrderId ?? attempt.providerRefId;
-    if (!providerOrderId) {
-      throw new AppError("Provider order id is missing for this payment attempt", 400);
-    }
-
-    if (!input.skipSignatureVerification) {
-      if (!input.providerPaymentId || !input.providerSignature) {
-        throw new AppError("Payment verification details are required", 400);
+      const expectedProviderOrderId = attempt.providerOrderId ?? attempt.providerRefId;
+      if (
+        input.providerOrderId &&
+        expectedProviderOrderId &&
+        input.providerOrderId !== expectedProviderOrderId
+      ) {
+        throw new AppError("Provider order id does not match this payment attempt", 400);
       }
 
-      const isValidSignature = verifyRazorpayPaymentSignature({
-        orderId: providerOrderId,
-        paymentId: input.providerPaymentId,
-        signature: input.providerSignature,
-      });
-
-      if (!isValidSignature) {
-        attempt.status = PaymentStatus.FAILED;
-        attempt.failureSource = PaymentFailureSource.SIGNATURE_VERIFICATION;
-        attempt.lastFailureMessage = "Payment signature mismatch";
-        attempt.retries += 1;
-        await attempt.save({ session });
-        throw new AppError("Invalid payment signature", 401);
+      const providerOrderId = expectedProviderOrderId ?? input.providerOrderId;
+      if (!providerOrderId) {
+        throw new AppError("Provider order id is missing for this payment attempt", 400);
       }
-    }
 
-    if (input.providerPaymentId) {
-      const duplicateAttempt = await PaymentAttemptModel.findOne({
-        providerPaymentId: input.providerPaymentId,
-        _id: { $ne: attempt._id },
-      }).session(session);
+      if (!input.skipSignatureVerification) {
+        if (!input.providerPaymentId || !input.providerSignature) {
+          throw new AppError("Payment verification details are required", 400);
+        }
 
-      if (duplicateAttempt) {
-        throw new AppError("This payment id is already linked to another order", 409);
+        const isValidSignature = verifyRazorpayPaymentSignature({
+          orderId: providerOrderId,
+          paymentId: input.providerPaymentId,
+          signature: input.providerSignature,
+        });
+
+        if (!isValidSignature) {
+          attempt.status = PaymentStatus.FAILED;
+          attempt.failureSource = PaymentFailureSource.SIGNATURE_VERIFICATION;
+          attempt.lastFailureMessage = "Payment signature mismatch";
+          attempt.retries += 1;
+          await attempt.save({ session });
+          signatureMismatch = true;
+          return;
+        }
       }
-    }
 
-    const order = await OrderModel.findById(attempt.orderId).session(session);
-    if (!order) {
-      throw new AppError("Order not found", 404);
-    }
-    if (input.actor) {
-      assertOrderPaymentAccess(input.actor, order);
-    }
-    if (order.OrderStatus === OrderStatus.CANCELLED) {
-      throw new AppError("Cannot capture payment for cancelled order", 400);
-    }
-    if (!order.paymentSnapshot) {
-      throw new AppError("Payment snapshot missing", 500);
-    }
+      if (input.providerPaymentId) {
+        const duplicateAttempt = await PaymentAttemptModel.findOne({
+          providerPaymentId: input.providerPaymentId,
+          _id: { $ne: attempt._id },
+        }).session(session);
 
-    const amount = input.amount ?? attempt.amount;
-    const restaurant = await RestaurantModel.findById(order.restaurantId)
-      .select("settings.orderAcceptanceWindowSec")
-      .lean()
-      .session(session);
+        if (duplicateAttempt) {
+          throw new AppError("This payment id is already linked to another order", 409);
+        }
+      }
 
-    attempt.status = PaymentStatus.CAPTURED;
-    attempt.providerOrderId = providerOrderId;
-    attempt.providerRefId = providerOrderId;
-    attempt.providerPaymentId = input.providerPaymentId ?? attempt.providerPaymentId ?? `captured_${randomUUID()}`;
-    attempt.providerSignature = input.providerSignature ?? attempt.providerSignature;
-    attempt.verifiedAt = new Date();
-    attempt.providerPayload = {
-      ...(attempt.providerPayload ?? {}),
-      ...(input.providerPayload ?? {}),
-    };
-    attempt.capturedAt = new Date();
-    await attempt.save({ session });
+      const order = await OrderModel.findById(attempt.orderId).session(session);
+      if (!order) {
+        throw new AppError("Order not found", 404);
+      }
+      if (input.actor) {
+        assertOrderPaymentAccess(input.actor, order);
+      }
+      if (order.OrderStatus === OrderStatus.CANCELLED && !input.skipSignatureVerification) {
+        throw new AppError("Cannot capture payment for cancelled order", 400);
+      }
+      if (!order.paymentSnapshot) {
+        throw new AppError("Payment snapshot missing", 500);
+      }
 
-    if (attempt.purpose === PaymentPurpose.ADVANCE) {
-      order.paymentSnapshot.advanceReceived += amount;
-      order.paymentSnapshot.remainingDue = Math.max(order.totalsSnapshot.grandTotal - order.paymentSnapshot.advanceReceived, 0);
-      order.paymentStatus =
-        order.paymentSnapshot.remainingDue === 0
-          ? OrderPaymentStatus.FULLY_SETTLED
-          : OrderPaymentStatus.PARTIALLY_SETTLED;
-      order.paymentSnapshot.settlementStatus = order.paymentStatus;
+      const amount = input.skipSignatureVerification
+        ? (input.amount ?? attempt.amount)
+        : attempt.amount;
+      if (!Number.isFinite(amount) || amount <= 0 || amount !== attempt.amount) {
+        throw new AppError("Payment amount does not match expected payment attempt amount", 400);
+      }
 
       if (
-        order.paymentSnapshot.advanceReceived >= order.paymentSnapshot.advanceRequired &&
-        order.OrderStatus === OrderStatus.AWAITING_ADVANCE_PAYMENT
+        order.OrderStatus !== OrderStatus.CANCELLED &&
+        order.paymentSnapshot.remainingDue <= 0
       ) {
-        order.OrderStatus = OrderStatus.PLACED;
-        order.acceptanceDeadlineAt = new Date(
-          Date.now() + getAcceptanceWindowSeconds(restaurant) * 1000,
-        );
-        order.acceptanceExpiredAt = undefined;
-        order.statusHistory.push({
-          state: OrderStatus.PLACED,
-          actor: "system",
-          timestamp: new Date(),
-          reason: buildPlacedAfterPaymentReason(order.paymentSnapshot.mode),
-        });
+        throw new AppError("Order is already fully settled", 409);
       }
-    }
 
-    if (attempt.purpose === PaymentPurpose.FINAL_SETTLEMENT) {
-      order.paymentSnapshot.advanceReceived += amount;
-      order.paymentSnapshot.remainingDue = Math.max(order.paymentSnapshot.remainingDue - amount, 0);
-      order.paymentStatus =
-        order.paymentSnapshot.remainingDue === 0
-          ? OrderPaymentStatus.FULLY_SETTLED
-          : OrderPaymentStatus.PARTIALLY_SETTLED;
-      order.paymentSnapshot.settlementStatus = order.paymentStatus;
-      order.paymentSnapshot.readyForSettlement = order.paymentSnapshot.remainingDue > 0;
-    }
+      const restaurant = await RestaurantModel.findById(order.restaurantId)
+        .select("settings.orderAcceptanceWindowSec")
+        .lean()
+        .session(session);
 
-    order.stateVersion = (order.stateVersion ?? 1) + 1;
-    await order.save({ session });
+      attempt.status = PaymentStatus.CAPTURED;
+      attempt.providerOrderId = providerOrderId;
+      attempt.providerRefId = providerOrderId;
+      attempt.providerPaymentId = input.providerPaymentId ?? attempt.providerPaymentId ?? `captured_${randomUUID()}`;
+      attempt.providerSignature = input.providerSignature ?? attempt.providerSignature;
+      attempt.verifiedAt = new Date();
+      attempt.providerPayload = {
+        ...(attempt.providerPayload ?? {}),
+        ...(input.providerPayload ?? {}),
+      };
+      attempt.capturedAt = new Date();
+      await attempt.save({ session });
 
-    updatedAttempt = attempt;
-  });
+      if (order.OrderStatus === OrderStatus.CANCELLED) {
+        order.paymentSnapshot.advanceReceived += amount;
+        order.paymentStatus = OrderPaymentStatus.REFUND_PENDING;
+        order.paymentSnapshot.settlementStatus = OrderPaymentStatus.REFUND_PENDING;
+        order.paymentSnapshot.readyForSettlement = false;
+        order.refundStatus = RefundStatus.PENDING;
+        cancelledOrderIdForRefund = order._id.toString();
+      } else {
+        if (attempt.purpose === PaymentPurpose.ADVANCE) {
+          order.paymentSnapshot.advanceReceived += amount;
+          order.paymentSnapshot.remainingDue = Math.max(order.totalsSnapshot.grandTotal - order.paymentSnapshot.advanceReceived, 0);
+          order.paymentStatus =
+            order.paymentSnapshot.remainingDue === 0
+              ? OrderPaymentStatus.FULLY_SETTLED
+              : OrderPaymentStatus.PARTIALLY_SETTLED;
+          order.paymentSnapshot.settlementStatus = order.paymentStatus;
 
-  session.endSession();
+          if (
+            order.paymentSnapshot.advanceReceived >= order.paymentSnapshot.advanceRequired &&
+            order.OrderStatus === OrderStatus.AWAITING_ADVANCE_PAYMENT
+          ) {
+            order.OrderStatus = OrderStatus.PLACED;
+            order.acceptanceDeadlineAt = new Date(
+              Date.now() + getAcceptanceWindowSeconds(restaurant) * 1000,
+            );
+            order.acceptanceExpiredAt = undefined;
+            order.statusHistory.push({
+              state: OrderStatus.PLACED,
+              actor: "system",
+              timestamp: new Date(),
+              reason: buildPlacedAfterPaymentReason(order.paymentSnapshot.mode),
+            });
+          }
+        }
+
+        if (attempt.purpose === PaymentPurpose.FINAL_SETTLEMENT) {
+          order.paymentSnapshot.advanceReceived += amount;
+          order.paymentSnapshot.remainingDue = Math.max(order.paymentSnapshot.remainingDue - amount, 0);
+          order.paymentStatus =
+            order.paymentSnapshot.remainingDue === 0
+              ? OrderPaymentStatus.FULLY_SETTLED
+              : OrderPaymentStatus.PARTIALLY_SETTLED;
+          order.paymentSnapshot.settlementStatus = order.paymentStatus;
+          order.paymentSnapshot.readyForSettlement = order.paymentSnapshot.remainingDue > 0;
+        }
+      }
+
+      order.stateVersion = (order.stateVersion ?? 1) + 1;
+      await order.save({ session });
+
+      updatedAttempt = attempt;
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  if (signatureMismatch) {
+    throw new AppError("Invalid payment signature", 401);
+  }
+
+  if (cancelledOrderIdForRefund) {
+    await queueRefundsForCancelledOrderDomainService({
+      orderId: cancelledOrderIdForRefund,
+      actorType: "system",
+      reason: "Late payment captured after order cancellation",
+    });
+  }
 
   return updatedAttempt;
 };
@@ -763,6 +872,10 @@ export const markPaymentFailedService = async (input: {
   failureSource?: PaymentFailureSource;
   system?: boolean;
 }) => {
+  if (!Types.ObjectId.isValid(input.paymentAttemptId)) {
+    throw new AppError("Invalid paymentId", 400);
+  }
+
   const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
   if (!attempt) {
     throw new AppError("Payment attempt not found", 404);
@@ -802,6 +915,10 @@ export const refundPaymentService = async (input: {
   idempotencyKey: string;
   reason?: string;
 }) => {
+  if (!Types.ObjectId.isValid(input.paymentAttemptId)) {
+    throw new AppError("Invalid paymentId", 400);
+  }
+
   const attempt = await PaymentAttemptModel.findById(input.paymentAttemptId);
   if (!attempt) {
     throw new AppError("Payment attempt not found", 404);
@@ -812,7 +929,7 @@ export const refundPaymentService = async (input: {
     throw new AppError("Order not found", 404);
   }
 
-  assertOrderPaymentAccess(input.actor, order);
+  assertRestaurantManagerPaymentAccess(input.actor, order);
 
   return refundPaymentDomainService({
     paymentAttemptId: input.paymentAttemptId,
@@ -828,6 +945,10 @@ export const listPaymentsForOrderService = async (
   actor: Express.AuthUser | undefined,
   orderId: string,
 ) => {
+  if (!Types.ObjectId.isValid(orderId)) {
+    throw new AppError("Invalid orderId", 400);
+  }
+
   const order = await OrderModel.findById(orderId);
   if (!order) {
     throw new AppError("Order not found", 404);
@@ -884,7 +1005,9 @@ export const handleRazorpayWebhookEventService = async (input: {
     paymentEntity?.order_id ??
     routeProductEntity?.id ??
     routeProductEntity?.account_id;
-  const eventId = input.eventId ?? `${event}:${entityId ?? buildPayloadHash(input.rawBody)}`;
+  const eventId =
+    input.eventId ??
+    `${event ?? "unknown"}:${entityId ?? "unknown"}:${buildPayloadHash(input.rawBody)}`;
 
   const shouldProcess = await recordWebhookEvent({
     provider: PaymentProvider.RAZORPAY,
@@ -931,13 +1054,25 @@ export const handleRazorpayWebhookEventService = async (input: {
       });
 
       if (refund) {
-        refund.status = event === "refund.processed" ? RefundStatus.REFUNDED : RefundStatus.PROCESSING;
-        refund.providerPayload = refundEntity;
         if (event === "refund.processed") {
+          refund.status = RefundStatus.REFUNDED;
+          refund.providerPayload = refundEntity;
           refund.processedAt = new Date();
+          await refund.save();
+          await PaymentAttemptModel.updateOne(
+            { _id: refund.paymentAttemptId },
+            { $set: { status: PaymentStatus.REFUNDED } },
+          );
+          await syncOrderRefundState(refund.orderId);
+        } else if (
+          refund.status === RefundStatus.PENDING ||
+          refund.status === RefundStatus.FAILED
+        ) {
+          refund.status = RefundStatus.PROCESSING;
+          refund.providerPayload = refundEntity;
+          await refund.save();
+          await syncOrderRefundState(refund.orderId);
         }
-        await refund.save();
-        await syncOrderRefundState(refund.orderId);
       }
     }
 
@@ -946,12 +1081,22 @@ export const handleRazorpayWebhookEventService = async (input: {
         providerRefundId: refundEntity.id,
       });
 
-      if (refund) {
+      if (refund && refund.status !== RefundStatus.REFUNDED) {
+        const nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
         refund.status = RefundStatus.FAILED;
         refund.providerPayload = refundEntity;
         refund.lastErrorMessage = refundEntity?.error_description ?? "Refund failed";
-        refund.nextRetryAt = new Date(Date.now() + ENV.REFUND_RETRY_DELAY_MS);
+        refund.nextRetryAt = nextRetryAt;
         await refund.save();
+        await enqueueBackgroundJob({
+          type: BackgroundJobType.REFUND_PROCESS,
+          dedupeKey: `refund:${refund._id.toString()}`,
+          runAt: nextRetryAt,
+          payload: {
+            refundId: refund._id.toString(),
+          },
+          resetIfCompleted: true,
+        });
         await syncOrderRefundState(refund.orderId);
       }
     }

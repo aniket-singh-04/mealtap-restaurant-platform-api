@@ -29,7 +29,7 @@ export const registerSchema = z.object({
         "Password must not be blank",
       ),
     role: z.enum([UserRole.RESTRO_OWNER, UserRole.CUSTOMER]),
-
+    gstNumber: z.string().trim().max(32).optional().or(z.literal("")),
   }),
 });
 

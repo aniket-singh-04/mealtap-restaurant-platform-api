@@ -124,44 +124,46 @@ export const reviewAdminRestaurantService = async (
   const session = await mongoose.startSession();
   let updatedRestaurant: any = null;
 
-  await session.withTransaction(async () => {
-    const restaurant = await RestaurantModel.findById(restaurantObjectId).session(session);
-    if (!restaurant) {
-      throw new AppError("Restaurant not found", 404);
-    }
+  try {
+    await session.withTransaction(async () => {
+      const restaurant = await RestaurantModel.findById(restaurantObjectId).session(session);
+      if (!restaurant) {
+        throw new AppError("Restaurant not found", 404);
+      }
 
-    restaurant.platformReview = {
-      status: input.action === "APPROVE" ? "APPROVED" : "REJECTED",
-      reason: input.reason?.trim() ?? "",
-      reviewedByAdminId: req.admin?._id ?? null,
-      reviewedAt: new Date(),
-    };
-    restaurant.isVerified = input.action === "APPROVE";
+      restaurant.platformReview = {
+        status: input.action === "APPROVE" ? "APPROVED" : "REJECTED",
+        reason: input.reason?.trim() ?? "",
+        reviewedByAdminId: req.admin?._id ?? null,
+        reviewedAt: new Date(),
+      };
+      restaurant.isVerified = input.action === "APPROVE";
 
-    await restaurant.save({ session });
+      await restaurant.save({ session });
 
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType:
-          input.action === "APPROVE"
-            ? AdminActionType.RESTAURANT_APPROVE
-            : AdminActionType.RESTAURANT_REJECT,
-        targetType: "RESTAURANT",
-        targetId: restaurant._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          reason: input.reason?.trim() ?? "",
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType:
+            input.action === "APPROVE"
+              ? AdminActionType.RESTAURANT_APPROVE
+              : AdminActionType.RESTAURANT_REJECT,
+          targetType: "RESTAURANT",
+          targetId: restaurant._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            reason: input.reason?.trim() ?? "",
+          },
         },
-      },
-      session,
-    );
+        session,
+      );
 
-    updatedRestaurant = restaurant;
-  });
-
-  session.endSession();
+      updatedRestaurant = restaurant;
+    });
+  } finally {
+    await session.endSession();
+  }
   return serializeRestaurant(updatedRestaurant);
 };
 
@@ -177,44 +179,46 @@ export const updateAdminRestaurantSuspensionService = async (
   const session = await mongoose.startSession();
   let updatedRestaurant: any = null;
 
-  await session.withTransaction(async () => {
-    const restaurant = await RestaurantModel.findById(restaurantObjectId).session(session);
-    if (!restaurant) {
-      throw new AppError("Restaurant not found", 404);
-    }
+  try {
+    await session.withTransaction(async () => {
+      const restaurant = await RestaurantModel.findById(restaurantObjectId).session(session);
+      if (!restaurant) {
+        throw new AppError("Restaurant not found", 404);
+      }
 
-    restaurant.platformSuspension = {
-      status: input.action === "SUSPEND" ? "SUSPENDED" : "ACTIVE",
-      reason: input.reason?.trim() ?? "",
-      updatedByAdminId: req.admin?._id ?? null,
-      updatedAt: new Date(),
-    };
-    restaurant.isActive = input.action !== "SUSPEND";
+      restaurant.platformSuspension = {
+        status: input.action === "SUSPEND" ? "SUSPENDED" : "ACTIVE",
+        reason: input.reason?.trim() ?? "",
+        updatedByAdminId: req.admin?._id ?? null,
+        updatedAt: new Date(),
+      };
+      restaurant.isActive = input.action !== "SUSPEND";
 
-    await restaurant.save({ session });
+      await restaurant.save({ session });
 
-    await recordAdminActionService(
-      req,
-      {
-        adminId: req.admin?._id?.toString(),
-        actionType:
-          input.action === "SUSPEND"
-            ? AdminActionType.RESTAURANT_SUSPEND
-            : AdminActionType.RESTAURANT_UNSUSPEND,
-        targetType: "RESTAURANT",
-        targetId: restaurant._id.toString(),
-        status: AdminActionStatus.SUCCESS,
-        metadata: {
-          reason: input.reason?.trim() ?? "",
+      await recordAdminActionService(
+        req,
+        {
+          adminId: req.admin?._id?.toString(),
+          actionType:
+            input.action === "SUSPEND"
+              ? AdminActionType.RESTAURANT_SUSPEND
+              : AdminActionType.RESTAURANT_UNSUSPEND,
+          targetType: "RESTAURANT",
+          targetId: restaurant._id.toString(),
+          status: AdminActionStatus.SUCCESS,
+          metadata: {
+            reason: input.reason?.trim() ?? "",
+          },
         },
-      },
-      session,
-    );
+        session,
+      );
 
-    updatedRestaurant = restaurant;
-  });
-
-  session.endSession();
+      updatedRestaurant = restaurant;
+    });
+  } finally {
+    await session.endSession();
+  }
   return serializeRestaurant(updatedRestaurant);
 };
 
